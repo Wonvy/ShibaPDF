@@ -63,7 +63,22 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build Tauri v2 installers & signed updater artifacts
+      - name: Resolve Tauri build args (enable updater signing only when key secret is set)
+        id: tauri_args
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          BASE_ARGS: ${{ matrix.args }}
+        run: |
+          if [ "$HAS_SIGNING_KEY" = "true" ]; then
+            echo "args=$BASE_ARGS" >> "$GITHUB_OUTPUT"
+            echo "updater_json=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=$BASE_ARGS --config src-tauri/tauri.nosign.conf.json" >> "$GITHUB_OUTPUT"
+            echo "updater_json=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Tauri v2 installers
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -75,4 +90,5 @@ jobs:
           releaseBody: "Cross-platform desktop installers (Windows / macOS / Linux) + Standalone Offline HTML."
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+          includeUpdaterJson: ${{ steps.tauri_args.outputs.updater_json == 'true' }}
+          args: ${{ steps.tauri_args.outputs.args }}
