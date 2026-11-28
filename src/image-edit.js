@@ -2,9 +2,16 @@
 window.ShibaImageEdit = (function () {
   "use strict";
 
-  const imgCache = new Map(); // dataUrl -> HTMLImageElement
+  const MAX_IMG_CACHE = 80;
+  const imgCache = window.ShibaRuntime
+    ? window.ShibaRuntime.createLruCache(MAX_IMG_CACHE)
+    : new Map(); // dataUrl -> HTMLImageElement
   const TRANSPARENT_1PX_PNG_B64 =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQI12NgAAIAAAUAAeImBZsAAAAASUVORK5CYII=";
+
+  function clearImageCache() {
+    imgCache.clear();
+  }
 
   function base64ToUint8(b64) {
     const bin = atob(b64);
@@ -236,6 +243,7 @@ window.ShibaImageEdit = (function () {
   return {
     isImageFile,
     ensureCachedImage,
+    clearImageCache,
     readImageFileMeta,
     drawImageWithFit,
     paintSlotImageEditsSync,

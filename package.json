@@ -1,15 +1,43 @@
 {
   "name": "shibapdf",
-  "version": "2.1.7",
+  "version": "2.2.0",
   "description": "ShibaPDF — 纯本地无损 PDF 对页/跨页拆单页与印前单色黑 (K100) 工具",
   "private": false,
   "scripts": {
-    "build": "node scripts/build.js",
-    "watch": "node scripts/watch.js"
+    "dev": "vite",
+    "build": "vite build",
+    "build:single": "node -e \"process.env.SINGLE_FILE='1'; require('child_process').execSync('npx vite build', { stdio: 'inherit' })\"",
+    "build:all": "npm run build && npm run build:single",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "@tauri-apps/plugin-fs": "^2.7.1",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "lucide-react": "^1.83.0",
     "lucide-static": "^1.78.0",
     "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "3.11.174"
+    "pdfjs-dist": "3.11.174",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^5.1.2"
   }
 }

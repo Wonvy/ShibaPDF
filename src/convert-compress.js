@@ -2,12 +2,27 @@
 window.ShibaConvert = (function () {
   "use strict";
 
-  function canvasToUint8Array(canvas, mimeType, quality) {
+  async function canvasToUint8Array(canvas, mimeType, quality) {
+    if (typeof canvas.toBlob === "function") {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, mimeType, quality));
+      if (blob) {
+        return new Uint8Array(await blob.arrayBuffer());
+      }
+    }
     const dataUrl = canvas.toDataURL(mimeType, quality);
     const bin = atob(dataUrl.split(",")[1]);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return bytes;
+  }
+
+  function releaseCanvas(cv) {
+    if (window.ShibaRuntime && window.ShibaRuntime.releaseCanvas) {
+      window.ShibaRuntime.releaseCanvas(cv);
+    } else if (cv) {
+      cv.width = 0;
+      cv.height = 0;
+    }
   }
 
   async function renderSlotAtDpi(sourceDocsMap, slot, dpi) {
@@ -81,7 +96,8 @@ window.ShibaConvert = (function () {
     if (slots.length === 1) {
       if (onProgress) onProgress(1, 1);
       const { canvas } = await renderSlotAtDpi(sourceDocsMap, slots[0], dpi);
-      const bytes = canvasToUint8Array(canvas, mime, quality);
+      const bytes = await canvasToUint8Array(canvas, mime, quality);
+      releaseCanvas(canvas);
       return {
         blob: new Blob([bytes], { type: mime }),
         filename: `${baseStem}_P1.${ext}`
@@ -93,7 +109,8 @@ window.ShibaConvert = (function () {
     for (let i = 0; i < slots.length; i++) {
       if (onProgress) onProgress(i + 1, slots.length);
       const { canvas } = await renderSlotAtDpi(sourceDocsMap, slots[i], dpi);
-      const bytes = canvasToUint8Array(canvas, mime, quality);
+      const bytes = await canvasToUint8Array(canvas, mime, quality);
+      releaseCanvas(canvas);
       const numStr = String(i + 1).padStart(Math.max(2, padLen), "0");
       zipEntries.push({
         name: `${baseStem}_P${numStr}.${ext}`,
@@ -113,7 +130,8 @@ window.ShibaConvert = (function () {
     for (let i = 0; i < slots.length; i++) {
       if (onProgress) onProgress(i + 1, slots.length);
       const { canvas, wPt, hPt } = await renderSlotAtDpi(sourceDocsMap, slots[i], dpi);
-      const jpgBytes = canvasToUint8Array(canvas, "image/jpeg", jpegQuality);
+      const jpgBytes = await canvasToUint8Array(canvas, "image/jpeg", jpegQuality);
+      releaseCanvas(canvas);
       const jpgImg = await outDoc.embedJpg(jpgBytes);
       const pg = outDoc.addPage([wPt, hPt]);
       pg.drawImage(jpgImg, { x: 0, y: 0, width: wPt, height: hPt });
@@ -181,7 +199,8 @@ window.ShibaConvert = (function () {
             cv.getContext("2d").drawImage(bmp, 0, 0, targetW, targetH);
             bmp.close();
 
-            const newJpg = canvasToUint8Array(cv, "image/jpeg", cfg.quality);
+            const newJpg = await canvasToUint8Array(cv, "image/jpeg", cfg.quality);
+            releaseCanvas(cv);
             if (newJpg.length < xObj.contents.length * 0.92) {
               const newDict = xObj.dict.clone(pdfDoc.context);
               newDict.set(PDFLib.PDFName.of("Width"), PDFLib.PDFNumber.of(targetW));
@@ -194,7 +213,9 @@ window.ShibaConvert = (function () {
               pdfDoc.context.assign(xRef, PDFLib.PDFRawStream.of(newDict, newJpg));
               shrunkAnyStream = true;
             }
-          } catch (_) {}
+          } catch (err) {
+            if (window.ShibaRuntime) window.ShibaRuntime.debugLog("compress:dct", err);
+          }
         } else if (filterStr === "/FlateDecode") {
           // Compress uncompressed FlateDecode RGB bitmaps (very common in PowerPoint & screenshots!)
           const csStr = (xObj.dict.lookup(PDFLib.PDFName.of("ColorSpace")) || "").toString();
@@ -224,8 +245,10 @@ window.ShibaConvert = (function () {
                 dstCv.width = targetW;
                 dstCv.height = targetH;
                 dstCv.getContext("2d").drawImage(srcCv, 0, 0, targetW, targetH);
+                releaseCanvas(srcCv);
 
-                const newJpg = canvasToUint8Array(dstCv, "image/jpeg", cfg.quality);
+                const newJpg = await canvasToUint8Array(dstCv, "image/jpeg", cfg.quality);
+                releaseCanvas(dstCv);
                 if (newJpg.length < xObj.contents.length * 0.90) {
                   const newDict = xObj.dict.clone(pdfDoc.context);
                   newDict.set(PDFLib.PDFName.of("Width"), PDFLib.PDFNumber.of(targetW));
@@ -238,7 +261,9 @@ window.ShibaConvert = (function () {
                   shrunkAnyStream = true;
                 }
               }
-            } catch (_) {}
+            } catch (err) {
+              if (window.ShibaRuntime) window.ShibaRuntime.debugLog("compress:flate", err);
+            }
           }
         }
       }

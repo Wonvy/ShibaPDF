@@ -1,0 +1,438 @@
+import React, { useEffect, useState } from "react";
+import {
+  ChevronDown,
+  Contrast,
+  FileLock2,
+  FileText,
+  Grid2x2,
+  HardDriveDownload,
+  Images,
+  Info,
+  Languages,
+  Layers,
+  LayoutGrid,
+  Minimize2,
+  Moon,
+  PenLine,
+  PencilRuler,
+  Plus,
+  RefreshCw,
+  Scissors,
+  ShieldCheck,
+  Sparkles,
+  SquarePen,
+  Sun,
+  Trash2,
+  Upload
+} from "lucide-react";
+import { useUiStore } from "@/store/useUiStore";
+import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { isTauriDesktop, openFilesWithPicker } from "@/platform/files";
+import { checkDesktopUpdate, type AvailableDesktopUpdate } from "@/platform/updater";
+import { BrandLogo } from "./BrandLogo";
+
+export function LeftRail() {
+  const {
+    lang,
+    theme,
+    pillar,
+    openGroups,
+    pagesSub,
+    prepressSub,
+    convertSub,
+    mobileRailOpen,
+    t,
+    toggleLang,
+    toggleTheme,
+    toggleGroup,
+    setPillar,
+    setPagesSub,
+    setPrepressSub,
+    setConvertSub,
+    setInfoModalOpen,
+    pushToast
+  } = useUiStore();
+
+  const { docOrder, sourceDocs, pages, loadPdfFiles, removeDoc, clearAll } = useWorkspaceStore();
+  const [availUpdate, setAvailUpdate] = useState<AvailableDesktopUpdate | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updatePct, setUpdatePct] = useState<number | null>(null);
+  const inDesktop = isTauriDesktop();
+
+  useEffect(() => {
+    if (!inDesktop) return;
+    const timer = setTimeout(() => {
+      void checkDesktopUpdate()
+        .then((u) => {
+          if (u) setAvailUpdate(u);
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [inDesktop]);
+
+  const handleManualCheckUpdate = async () => {
+    if (!inDesktop || checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const u = await checkDesktopUpdate();
+      if (u) {
+        setAvailUpdate(u);
+        pushToast(
+          lang === "zh" ? `发现新版本 v${u.version}` : `New version v${u.version} available`,
+          "info"
+        );
+      } else {
+        pushToast(lang === "zh" ? "当前已是最新版本" : "You are on the latest version", "success");
+      }
+    } catch (err: any) {
+      pushToast(
+        (lang === "zh" ? "检查更新失败：" : "Update check failed: ") + (err?.message || String(err)),
+        "warn"
+      );
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!availUpdate || updatePct !== null) return;
+    setUpdatePct(0);
+    try {
+      await availUpdate.installAndRelaunch((pct) => setUpdatePct(pct));
+    } catch (err: any) {
+      setUpdatePct(null);
+      pushToast(
+        (lang === "zh" ? "更新安装失败：" : "Update failed: ") + (err?.message || String(err)),
+        "error"
+      );
+    }
+  };
+
+  const handleOpenFiles = async () => {
+    const files = await openFilesWithPicker(".pdf,application/pdf", true);
+    if (files.length) await loadPdfFiles(files);
+  };
+
+  return (
+    <aside id="leftRail" className={`left-rail${mobileRailOpen ? " mobile-open" : ""}`}>
+      <header className="rail-header">
+        <div className="brand-mark">
+          <BrandLogo size={22} />
+          <span>ShibaPDF</span>
+          <span className="version-pill">v{__APP_VERSION__}</span>
+        </div>
+        <div className="header-mini-btns">
+          <button className="ghost-btn" type="button" title="Switch Language" onClick={toggleLang}>
+            <Languages size={14} />
+            <span>{lang === "zh" ? "EN" : "中"}</span>
+          </button>
+          <button className="ghost-btn icon-only-btn" type="button" title="Toggle Theme" onClick={toggleTheme}>
+            {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
+          </button>
+        </div>
+      </header>
+
+      <nav className="rail-tools" aria-label="PDF Studio Navigation">
+        {/* Group 1: Pages & Edit */}
+        <div className={`rail-group${openGroups.pages ? " open" : ""}`}>
+          <button
+            className={`big-tool-btn${pillar === "pages" ? " active" : ""}`}
+            type="button"
+            onClick={() => toggleGroup("pages")}
+          >
+            <span className="tool-icon-box">
+              <SquarePen size={16} />
+            </span>
+            <span className="tool-btn-copy">
+              <span className="tool-btn-title-row">
+                <span className="tool-btn-title">{t("pillarPages")}</span>
+                <span className="group-chevron">
+                  <ChevronDown size={14} />
+                </span>
+              </span>
+              <span className="tool-btn-desc">{t("pillarPagesSub")}</span>
+            </span>
+          </button>
+          <div className="rail-sub-list">
+            <button
+              className={`rail-sub-btn${pillar === "pages" && pagesSub === "organize" ? " active" : ""}`}
+              type="button"
+              onClick={() => setPagesSub("organize")}
+            >
+              <LayoutGrid size={14} />
+              <span>{t("navSubOrg")}</span>
+            </button>
+            <button
+              className={`rail-sub-btn${pillar === "pages" && pagesSub === "text" ? " active" : ""}`}
+              type="button"
+              onClick={() => setPagesSub("text")}
+            >
+              <PenLine size={14} />
+              <span>{t("navSubEdit")}</span>
+            </button>
+            <button
+              className={`rail-sub-btn${pillar === "pages" && pagesSub === "annotate" ? " active" : ""}`}
+              type="button"
+              onClick={() => setPagesSub("annotate")}
+            >
+              <PencilRuler size={14} />
+              <span>{t("navSubAnnotate")}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Group 2: Prepress & Impose */}
+        <div className={`rail-group${openGroups.prepress ? " open" : ""}`}>
+          <button
+            className={`big-tool-btn${pillar === "prepress" ? " active" : ""}`}
+            type="button"
+            onClick={() => toggleGroup("prepress")}
+          >
+            <span className="tool-icon-box">
+              <Layers size={16} />
+            </span>
+            <span className="tool-btn-copy">
+              <span className="tool-btn-title-row">
+                <span className="tool-btn-title">{t("pillarPrepress")}</span>
+                <span className="group-chevron">
+                  <ChevronDown size={14} />
+                </span>
+              </span>
+              <span className="tool-btn-desc">{t("pillarPrepressSub")}</span>
+            </span>
+          </button>
+          <div className="rail-sub-list">
+            <button
+              className={`rail-sub-btn${pillar === "prepress" && prepressSub === "impose" ? " active" : ""}`}
+              type="button"
+              onClick={() => setPrepressSub("impose")}
+            >
+              <Grid2x2 size={14} />
+              <span>{t("navSubImpose")}</span>
+            </button>
+            <button
+              className={`rail-sub-btn${pillar === "prepress" && prepressSub === "split" ? " active" : ""}`}
+              type="button"
+              onClick={() => setPrepressSub("split")}
+            >
+              <Scissors size={14} />
+              <span>{t("navSubSplit")}</span>
+            </button>
+            <button
+              className={`rail-sub-btn${pillar === "prepress" && prepressSub === "k100" ? " active" : ""}`}
+              type="button"
+              onClick={() => setPrepressSub("k100")}
+            >
+              <Contrast size={14} />
+              <span>{t("navSubK100")}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Pillar 3: Preflight */}
+        <button
+          className={`big-tool-btn${pillar === "preflight" ? " active" : ""}`}
+          type="button"
+          onClick={() => setPillar("preflight")}
+        >
+          <span className="tool-icon-box">
+            <ShieldCheck size={16} />
+          </span>
+          <span className="tool-btn-copy">
+            <span className="tool-btn-title-row">
+              <span className="tool-btn-title">{t("pillarPreflight")}</span>
+            </span>
+            <span className="tool-btn-desc">{t("pillarPreflightSub")}</span>
+          </span>
+        </button>
+
+        {/* Group 4: Convert & Compress */}
+        <div className={`rail-group${openGroups.convert ? " open" : ""}`}>
+          <button
+            className={`big-tool-btn${pillar === "convert" ? " active" : ""}`}
+            type="button"
+            onClick={() => toggleGroup("convert")}
+          >
+            <span className="tool-icon-box">
+              <Sparkles size={16} />
+            </span>
+            <span className="tool-btn-copy">
+              <span className="tool-btn-title-row">
+                <span className="tool-btn-title">{t("pillarConvert")}</span>
+                <span className="group-chevron">
+                  <ChevronDown size={14} />
+                </span>
+              </span>
+              <span className="tool-btn-desc">{t("pillarConvertSub")}</span>
+            </span>
+          </button>
+          <div className="rail-sub-list">
+            <button
+              className={`rail-sub-btn${pillar === "convert" && convertSub === "compress" ? " active" : ""}`}
+              type="button"
+              onClick={() => setConvertSub("compress")}
+            >
+              <Minimize2 size={14} />
+              <span>{t("navSubCompress")}</span>
+            </button>
+            <button
+              className={`rail-sub-btn${pillar === "convert" && convertSub === "img" ? " active" : ""}`}
+              type="button"
+              onClick={() => setConvertSub("img")}
+            >
+              <Images size={14} />
+              <span>{t("navSubExportImg")}</span>
+            </button>
+            <button
+              className={`rail-sub-btn${pillar === "convert" && convertSub === "imgpdf" ? " active" : ""}`}
+              type="button"
+              onClick={() => setConvertSub("imgpdf")}
+            >
+              <FileLock2 size={14} />
+              <span>{t("navSubImgPdf")}</span>
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      <div className="rail-footer">
+        {docOrder.length > 0 && (
+          <div className="rail-files-box">
+            <div className="rail-files-head">
+              <span>{t("secFiles")}</span>
+              <div style={{ display: "flex", gap: 4 }}>
+                <button
+                  className="ghost-btn"
+                  style={{ height: 22, padding: "0 6px", fontSize: 11 }}
+                  type="button"
+                  title="Ctrl+D"
+                  onClick={() => setInfoModalOpen(true)}
+                >
+                  <Info size={11} />
+                  <span>{t("docInfoShort")}</span>
+                </button>
+                <button
+                  className="ghost-btn"
+                  style={{ height: 22, padding: "0 6px", fontSize: 11 }}
+                  type="button"
+                  onClick={handleOpenFiles}
+                >
+                  <Plus size={11} />
+                  <span>{t("addBtn")}</span>
+                </button>
+                <button
+                  className="ghost-btn"
+                  style={{ height: 22, padding: "0 6px", fontSize: 11 }}
+                  type="button"
+                  onClick={clearAll}
+                >
+                  <span>{t("clearAll")}</span>
+                </button>
+              </div>
+            </div>
+            <div className="rail-file-list">
+              {docOrder.map((docId) => {
+                const doc = sourceDocs.get(docId);
+                if (!doc) return null;
+                return (
+                  <div key={docId} className="rail-file-row">
+                    <div className="rail-file-left" title={doc.name}>
+                      <FileText size={13} />
+                      <span className="rail-file-name">{doc.name}</span>
+                      <span className="rail-file-meta">{doc.origPages.length}P</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="rail-file-del"
+                      title="Remove"
+                      onClick={() => removeDoc(docId)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <button className="rail-soft-btn" type="button" onClick={handleOpenFiles}>
+          <Upload size={14} />
+          <span>{t("addPdfBtn")}</span>
+        </button>
+
+        {inDesktop ? (
+          availUpdate ? (
+            <button
+              className="primary-btn"
+              type="button"
+              disabled={updatePct !== null}
+              onClick={handleInstallUpdate}
+              style={{ width: "100%", justifyContent: "center" }}
+            >
+              <RefreshCw size={14} />
+              <span>
+                {updatePct !== null
+                  ? lang === "zh"
+                    ? `正在更新 ${updatePct}%...`
+                    : `Updating ${updatePct}%...`
+                  : lang === "zh"
+                    ? `更新至 v${availUpdate.version}`
+                    : `Update to v${availUpdate.version}`}
+              </span>
+            </button>
+          ) : (
+            <button
+              className="rail-soft-btn"
+              type="button"
+              disabled={checkingUpdate}
+              onClick={handleManualCheckUpdate}
+            >
+              <RefreshCw size={14} />
+              <span>
+                {checkingUpdate
+                  ? lang === "zh"
+                    ? "检查更新中..."
+                    : "Checking..."
+                  : lang === "zh"
+                    ? "检查桌面版更新"
+                    : "Check for Updates"}
+              </span>
+            </button>
+          )
+        ) : (
+          <a
+            className="rail-soft-btn"
+            href="./ShibaPDF_Offline_Studio.html"
+            download="ShibaPDF_Offline_Studio.html"
+            style={{ textDecoration: "none" }}
+          >
+            <HardDriveDownload size={14} />
+            <span>{t("downloadOfflineBtn")}</span>
+          </a>
+        )}
+      </div>
+
+      <footer className="left-status-bar">
+        <a
+          className="status-author-link"
+          href="https://github.com/Wonvy/ShibaPDF"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="GitHub · Wonvy/ShibaPDF"
+        >
+          <span>Wonvy</span>
+        </a>
+        <span className="left-status-info">
+          <span className="status-dot" />
+          <span>
+            {pages.length > 0
+              ? `${docOrder.length} PDF · ${pages.length}P`
+              : t("stLeftIdle")}
+          </span>
+        </span>
+      </footer>
+    </aside>
+  );
+}

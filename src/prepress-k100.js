@@ -241,7 +241,7 @@ window.ShibaPrepress = (function () {
       const txt = uint8ToLatin1(cmapBytes);
       let cidMapBytes = null;
       if (cidToGidStreamObj && cidToGidStreamObj instanceof PDFLib.PDFRawStream) {
-        try { cidMapBytes = PDFLib.decodePDFRawStream(cidToGidStreamObj).decode(); } catch (_) {}
+        try { cidMapBytes = PDFLib.decodePDFRawStream(cidToGidStreamObj).decode(); } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
       }
       const mapCid = (cid) => {
         if (cidMapBytes && cid * 2 + 1 < cidMapBytes.length) {
@@ -299,7 +299,7 @@ window.ShibaPrepress = (function () {
           }
         }
       }
-    } catch (_) {}
+    } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
     return uniToGid;
   }
 
@@ -474,7 +474,7 @@ window.ShibaPrepress = (function () {
       await face.load();
       document.fonts.add(face);
       registeredEmbeddedFaces.set(cleanName, safeId);
-    } catch (_) {}
+    } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
   }
 
   function classifyPdfFontStyle(fontName, styleObj) {
@@ -613,7 +613,7 @@ window.ShibaPrepress = (function () {
     const tc = await pg.getTextContent();
     try {
       await pg.getOperatorList();
-    } catch (_) {}
+    } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
     const styles = tc.styles || {};
     const spans = [];
 
@@ -637,7 +637,7 @@ window.ShibaPrepress = (function () {
           if (fObj.black) fontObjBold = true;
           if (fObj.italic) fontObjItalic = true;
         }
-      } catch (_) {}
+      } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
 
       const tx = pdfjsLib.Util.transform(vp.transform, item.transform);
       const det = Math.abs(tx[0] * tx[3] - tx[1] * tx[2]);
@@ -697,7 +697,7 @@ window.ShibaPrepress = (function () {
       const mVer = headStr.match(/%PDF-(\d+\.\d+)/);
       if (mVer) pdfVersion = mVer[1];
       if (/\/Linearized\b/.test(headStr)) isLinearized = true;
-    } catch (_) {}
+    } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
 
     function formatPdfDate(val) {
       if (!val) return "";
@@ -724,14 +724,14 @@ window.ShibaPrepress = (function () {
         const md = await pdfJsDoc.getMetadata();
         if (md && md.info) info = md.info;
       }
-    } catch (_) {}
+    } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
 
     const pickStr = (jsVal, libGetter) => {
       if (jsVal && String(jsVal).trim()) return String(jsVal).trim();
       try {
         const v = libGetter();
         if (v && String(v).trim()) return String(v).trim();
-      } catch (_) {}
+      } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
       return "";
     };
 
@@ -773,7 +773,7 @@ window.ShibaPrepress = (function () {
         } catch (_) {
           s = new TextDecoder("gbk").decode(u8);
         }
-      } catch (_) {}
+      } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
     }
     return { cleanName: s || "UnnamedFont", isSubset };
   }
@@ -1016,7 +1016,7 @@ window.ShibaPrepress = (function () {
       refs.forEach((r) => {
         const st = doc.context.lookup(r);
         if (st && st instanceof PDFLib.PDFRawStream) {
-          try { combinedStr += uint8ToLatin1(PDFLib.decodePDFRawStream(st).decode()) + "\n"; } catch (_) {}
+          try { combinedStr += uint8ToLatin1(PDFLib.decodePDFRawStream(st).decode()) + "\n"; } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
         }
       });
 
@@ -1107,7 +1107,7 @@ window.ShibaPrepress = (function () {
                 }
                 const fmDecoded = uint8ToLatin1(PDFLib.decodePDFRawStream(fmStream).decode());
                 scanStreamForOps(fmDecoded, fmCtm, fmImgs, fmSubForms, true, depth + 1);
-              } catch (_) {}
+              } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
             }
           } else if ((op === "g" || op === "G") && i >= 1 && tokens[i - 1].type === "num") {
             if (hasRgbGroup && parseFloat(tokens[i - 1].raw) < 0.95) pageHasNonK100 = true;
@@ -1328,7 +1328,7 @@ window.ShibaPrepress = (function () {
         if (ks !== "/Filter" && ks !== "/DecodeParms" && ks !== "/Length") flated.dict.set(k, v);
       }
       pdfDoc.context.assign(streamRef, flated);
-    } catch (_) {}
+    } catch (err) { if (window.ShibaRuntime) window.ShibaRuntime.debugLog("prepress", err); }
   }
 
   function fixTransparencyGroupToCmyk(dictObj) {

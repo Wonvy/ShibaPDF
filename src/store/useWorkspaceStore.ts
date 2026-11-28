@@ -1,0 +1,548 @@
+// Multi-PDF Workspace Store: Documents, Page Slots, Undo/Redo, LRU Preview Cache & Per-Doc IndexedDB Sync
+import { create } from "zustand";
+import { PDFLib, pdfjsLib } from "@/core/pdf-runtime";
+import { createLruCache, createUndoAssetStore, releaseCanvas } from "@/core/runtime-utils";
+import { ShibaConvert, ShibaImageEdit, ShibaPrepress } from "@/core/engines";
+import { saveBlobToDisk } from "@/platform/files";
+import {
+  clearWorkspaceStorage,
+  deleteSourceDocBinary,
+  loadWorkspaceFull,
+  saveSourceDocBinary,
+  saveWorkspaceMeta
+} from "@/platform/storage";
+import { useUiStore } from "./useUiStore";
+
+const PT_TO_MM = 25.4 / 72.0;
+
+export interface OrigPageInfo {
+  wPt: number;
+  hPt: number;
+  wMm: number;
+  hMm: number;
+  rot: number;
+}
+
+export interface SourceDocEntry {
+  id: string;
+  name: string;
+  size: number;
+  rawBytes: Uint8Array;
+  pdfJsDoc: any;
+  origPages: OrigPageInfo[];
+  preflight: any;
+}
+
+export interface PageSlot {
+  uid: string;
+  docId: string;
+  origIdx: number;
+  extraRot: number;
+  selected: boolean;
+  edits: any[];
+  imgEdits: any[];
+}
+
+interface WorkspaceState {
+  sourceDocs: Map<string, SourceDocEntry>;
+  docOrder: string[];
+  pages: PageSlot[];
+  activeSlotIdx: number;
+  previewSlotIdx: number;
+  lastClickedOrgIdx: number;
+  undoStack: string[];
+  redoStack: string[];
+  busy: boolean;
+  busyLabel: string;
+  bootRestored: boolean;
+
+  loadPdfFiles: (files: File[]) => Promise<void>;
+  restoreFromStorage: () => Promise<void>;
+  removeDoc: (docId: string) => void;
+  clearAll: () => void;
+
+  setPreviewSlotIdx: (idx: number) => void;
+  toggleSelectSlot: (idx: number, shiftKey?: boolean) => void;
+  selectAll: () => void;
+  clearSelection: () => void;
+  rotateSlot: (idx: number) => void;
+  deleteSlot: (idx: number) => void;
+  rotateSelected: () => void;
+  deleteSelected: () => void;
+  reorderSlot: (fromIdx: number, toIdx: number) => void;
+
+  undo: () => void;
+  redo: () => void;
+
+  getSlotPreviewCanvas: (slotIdx: number) => Promise<HTMLCanvasElement | null>;
+  buildWorkspacePdfBytes: (slotsOverride?: PageSlot[]) => Promise<Uint8Array>;
+  updateSlotEdits: (slotIdx: number, patch: Partial<Pick<PageSlot, "edits" | "imgEdits">>) => void;
+  extractSelectedPdf: () => Promise<void>;
+  exportAllMergedPdf: () => Promise<void>;
+  exportSelectedImages: (format?: "png" | "jpg", dpi?: number) => Promise<void>;
+}
+
+const bitmapCache = createLruCache<string, HTMLCanvasElement>(120, releaseCanvas);
+const undoAssets = createUndoAssetStore();
+let uidSeq = 1;
+let metaSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function destroyPdfJsDoc(entry: SourceDocEntry | undefined) {
+  if (entry?.pdfJsDoc && typeof entry.pdfJsDoc.destroy === "function") {
+    try {
+      const p = entry.pdfJsDoc.destroy();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function parsePdfEntry(id: string, name: string, size: number, rawBytes: Uint8Array): Promise<SourceDocEntry> {
+  // Pass a copy to PDF.js so it never detaches rawBytes's ArrayBuffer
+  const pdfJsDoc = await pdfjsLib.getDocument({ data: rawBytes.slice() }).promise;
+  const origPages: OrigPageInfo[] = [];
+
+  for (let p = 1; p <= pdfJsDoc.numPages; p++) {
+    const pg = await pdfJsDoc.getPage(p);
+    const vp = pg.getViewport({ scale: 1 });
+    origPages.push({
+      wPt: vp.width,
+      hPt: vp.height,
+      wMm: vp.width * PT_TO_MM,
+      hMm: vp.height * PT_TO_MM,
+      rot: pg.rotate || 0
+    });
+  }
+
+  let preflight: any = null;
+  try {
+    if (ShibaPrepress?.runPrepressPreflight) {
+      preflight = await ShibaPrepress.runPrepressPreflight(rawBytes, pdfJsDoc, origPages);
+    }
+  } catch {
+    preflight = null;
+  }
+
+  return { id, name, size, rawBytes, pdfJsDoc, origPages, preflight };
+}
+
+function scheduleMetaPersist(get: () => WorkspaceState) {
+  if (metaSaveTimer) clearTimeout(metaSaveTimer);
+  metaSaveTimer = setTimeout(() => {
+    const s = get();
+    if (!s.docOrder.length) return;
+    void saveWorkspaceMeta({
+      version: 2,
+      savedAt: Date.now(),
+      docOrder: s.docOrder,
+      pages: s.pages,
+      annotations: []
+    });
+  }, 450);
+}
+
+async function buildMergedPdfBytes(sourceDocs: Map<string, SourceDocEntry>, slots: PageSlot[]): Promise<Uint8Array> {
+  const outDoc = await PDFLib.PDFDocument.create();
+  const loadedCache = new Map<string, any>();
+
+  for (const slot of slots) {
+    const entry = sourceDocs.get(slot.docId);
+    if (!entry) continue;
+    let srcDoc = loadedCache.get(slot.docId);
+    if (!srcDoc) {
+      srcDoc = await PDFLib.PDFDocument.load(entry.rawBytes, { ignoreEncryption: true });
+      loadedCache.set(slot.docId, srcDoc);
+    }
+    const [copied] = await outDoc.copyPages(srcDoc, [slot.origIdx]);
+    if (slot.extraRot) {
+      const curRot = copied.getRotation().angle || 0;
+      copied.setRotation(PDFLib.degrees((curRot + slot.extraRot) % 360));
+    }
+    outDoc.addPage(copied);
+  }
+
+  return await outDoc.save({ useObjectStreams: true });
+}
+
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
+  function pushUndoSnapshot() {
+    const s = get();
+    const snap = undoAssets.serializePages(s.pages);
+    const nextUndo = [...s.undoStack.slice(-24), snap];
+    set({ undoStack: nextUndo, redoStack: [] });
+  }
+
+  return {
+    sourceDocs: new Map(),
+    docOrder: [],
+    pages: [],
+    activeSlotIdx: 0,
+    previewSlotIdx: 0,
+    lastClickedOrgIdx: -1,
+    undoStack: [],
+    redoStack: [],
+    busy: false,
+    busyLabel: "",
+    bootRestored: false,
+
+    loadPdfFiles: async (files) => {
+      const pdfs = files.filter((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf");
+      if (!pdfs.length) return;
+
+      const ui = useUiStore.getState();
+      set({ busy: true, busyLabel: ui.lang === "zh" ? "正在解析 PDF..." : "Loading PDF..." });
+
+      try {
+        const nextDocs = new Map(get().sourceDocs);
+        const nextOrder = [...get().docOrder];
+        const nextPages = [...get().pages];
+
+        if (nextPages.length) pushUndoSnapshot();
+
+        for (const file of pdfs) {
+          const rawBytes = new Uint8Array(await file.arrayBuffer());
+          const docId = `doc_${Date.now()}_${uidSeq++}`;
+          const entry = await parsePdfEntry(docId, file.name, file.size, rawBytes);
+          nextDocs.set(docId, entry);
+          nextOrder.push(docId);
+
+          for (let i = 0; i < entry.origPages.length; i++) {
+            nextPages.push({
+              uid: `slot_${uidSeq++}`,
+              docId,
+              origIdx: i,
+              extraRot: 0,
+              selected: false,
+              edits: [],
+              imgEdits: []
+            });
+          }
+
+          void saveSourceDocBinary({ id: docId, name: file.name, size: file.size, rawBytes });
+        }
+
+        set({
+          sourceDocs: nextDocs,
+          docOrder: nextOrder,
+          pages: nextPages,
+          previewSlotIdx: Math.min(get().previewSlotIdx, Math.max(0, nextPages.length - 1))
+        });
+        scheduleMetaPersist(get);
+        ui.pushToast(
+          ui.lang === "zh"
+            ? `已加载 ${pdfs.length} 个文档，共 ${nextPages.length} 页`
+            : `Loaded ${pdfs.length} PDF(s), ${nextPages.length} pages total`,
+          "success"
+        );
+      } catch (err: any) {
+        ui.pushToast(ui.t("errLoadPdf") + (err?.message || String(err)), "error");
+      } finally {
+        set({ busy: false, busyLabel: "" });
+      }
+    },
+
+    restoreFromStorage: async () => {
+      if (get().bootRestored) return;
+      try {
+        const { meta, docs } = await loadWorkspaceFull();
+        if (!meta || !docs.length) {
+          set({ bootRestored: true });
+          return;
+        }
+        const docMap = new Map<string, SourceDocEntry>();
+        for (const d of docs) {
+          const entry = await parsePdfEntry(d.id, d.name, d.size, d.rawBytes);
+          docMap.set(d.id, entry);
+        }
+        const validOrder = meta.docOrder.filter((id) => docMap.has(id));
+        const validPages = (meta.pages as PageSlot[]).filter((p) => docMap.has(p.docId));
+        set({
+          sourceDocs: docMap,
+          docOrder: validOrder,
+          pages: validPages,
+          previewSlotIdx: 0,
+          bootRestored: true
+        });
+      } catch {
+        set({ bootRestored: true });
+      }
+    },
+
+    removeDoc: (docId) => {
+      const s = get();
+      const removed = s.sourceDocs.get(docId);
+      if (!removed) return;
+      pushUndoSnapshot();
+      const nextDocs = new Map(s.sourceDocs);
+      nextDocs.delete(docId);
+      destroyPdfJsDoc(removed);
+      bitmapCache.purgeByPrefix(`${docId}_`);
+      void deleteSourceDocBinary(docId);
+
+      const nextOrder = s.docOrder.filter((id) => id !== docId);
+      const nextPages = s.pages.filter((p) => p.docId !== docId);
+      set({
+        sourceDocs: nextDocs,
+        docOrder: nextOrder,
+        pages: nextPages,
+        previewSlotIdx: Math.min(s.previewSlotIdx, Math.max(0, nextPages.length - 1))
+      });
+      if (!nextOrder.length) {
+        void clearWorkspaceStorage();
+      } else {
+        scheduleMetaPersist(get);
+      }
+    },
+
+    clearAll: () => {
+      const s = get();
+      s.sourceDocs.forEach((entry) => destroyPdfJsDoc(entry));
+      bitmapCache.clear();
+      undoAssets.clear();
+      if (ShibaImageEdit?.clearImageCache) ShibaImageEdit.clearImageCache();
+      void clearWorkspaceStorage();
+      set({
+        sourceDocs: new Map(),
+        docOrder: [],
+        pages: [],
+        activeSlotIdx: 0,
+        previewSlotIdx: 0,
+        lastClickedOrgIdx: -1,
+        undoStack: [],
+        redoStack: []
+      });
+    },
+
+    setPreviewSlotIdx: (idx) => {
+      const len = get().pages.length;
+      if (!len) return;
+      set({ previewSlotIdx: Math.max(0, Math.min(len - 1, idx)) });
+    },
+
+    toggleSelectSlot: (idx, shiftKey = false) => {
+      const s = get();
+      if (idx < 0 || idx >= s.pages.length) return;
+      const next = s.pages.map((p) => ({ ...p }));
+      if (shiftKey && s.lastClickedOrgIdx >= 0 && s.lastClickedOrgIdx < next.length) {
+        const lo = Math.min(s.lastClickedOrgIdx, idx);
+        const hi = Math.max(s.lastClickedOrgIdx, idx);
+        const targetVal = !next[idx].selected;
+        for (let i = lo; i <= hi; i++) next[i].selected = targetVal;
+      } else {
+        next[idx].selected = !next[idx].selected;
+      }
+      set({ pages: next, previewSlotIdx: idx, lastClickedOrgIdx: idx });
+    },
+
+    selectAll: () => {
+      set((s) => ({ pages: s.pages.map((p) => ({ ...p, selected: true })) }));
+    },
+
+    clearSelection: () => {
+      set((s) => ({ pages: s.pages.map((p) => ({ ...p, selected: false })) }));
+    },
+
+    rotateSlot: (idx) => {
+      const s = get();
+      if (idx < 0 || idx >= s.pages.length) return;
+      pushUndoSnapshot();
+      const next = s.pages.map((p, i) => (i === idx ? { ...p, extraRot: (p.extraRot + 90) % 360 } : p));
+      set({ pages: next });
+      scheduleMetaPersist(get);
+    },
+
+    deleteSlot: (idx) => {
+      const s = get();
+      if (idx < 0 || idx >= s.pages.length) return;
+      pushUndoSnapshot();
+      const next = s.pages.filter((_, i) => i !== idx);
+      set({
+        pages: next,
+        previewSlotIdx: Math.min(s.previewSlotIdx, Math.max(0, next.length - 1))
+      });
+      scheduleMetaPersist(get);
+    },
+
+    rotateSelected: () => {
+      const s = get();
+      if (!s.pages.some((p) => p.selected)) return;
+      pushUndoSnapshot();
+      const next = s.pages.map((p) => (p.selected ? { ...p, extraRot: (p.extraRot + 90) % 360 } : p));
+      set({ pages: next });
+      scheduleMetaPersist(get);
+    },
+
+    deleteSelected: () => {
+      const s = get();
+      if (!s.pages.some((p) => p.selected)) return;
+      pushUndoSnapshot();
+      const next = s.pages.filter((p) => !p.selected);
+      set({
+        pages: next,
+        previewSlotIdx: Math.min(s.previewSlotIdx, Math.max(0, next.length - 1))
+      });
+      scheduleMetaPersist(get);
+    },
+
+    reorderSlot: (fromIdx, toIdx) => {
+      const s = get();
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= s.pages.length || toIdx >= s.pages.length) {
+        return;
+      }
+      pushUndoSnapshot();
+      const next = [...s.pages];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      set({ pages: next, previewSlotIdx: toIdx });
+      scheduleMetaPersist(get);
+    },
+
+    undo: () => {
+      const s = get();
+      if (!s.undoStack.length) return;
+      const curSnap = undoAssets.serializePages(s.pages);
+      const prevSnap = s.undoStack[s.undoStack.length - 1];
+      const restored = undoAssets.deserializePages<PageSlot[]>(prevSnap).filter((p) => s.sourceDocs.has(p.docId));
+      set({
+        pages: restored,
+        undoStack: s.undoStack.slice(0, -1),
+        redoStack: [...s.redoStack.slice(-24), curSnap],
+        previewSlotIdx: Math.min(s.previewSlotIdx, Math.max(0, restored.length - 1))
+      });
+      scheduleMetaPersist(get);
+    },
+
+    redo: () => {
+      const s = get();
+      if (!s.redoStack.length) return;
+      const curSnap = undoAssets.serializePages(s.pages);
+      const nextSnap = s.redoStack[s.redoStack.length - 1];
+      const restored = undoAssets.deserializePages<PageSlot[]>(nextSnap).filter((p) => s.sourceDocs.has(p.docId));
+      set({
+        pages: restored,
+        undoStack: [...s.undoStack.slice(-24), curSnap],
+        redoStack: s.redoStack.slice(0, -1),
+        previewSlotIdx: Math.min(s.previewSlotIdx, Math.max(0, restored.length - 1))
+      });
+      scheduleMetaPersist(get);
+    },
+
+    getSlotPreviewCanvas: async (slotIdx) => {
+      const s = get();
+      const slot = s.pages[slotIdx];
+      if (!slot) return null;
+      const docEntry = s.sourceDocs.get(slot.docId);
+      if (!docEntry) return null;
+
+      const baseKey = `${slot.docId}_${slot.origIdx}_${slot.extraRot}`;
+      let baseCv = bitmapCache.get(baseKey);
+      if (!baseCv) {
+        const page = await docEntry.pdfJsDoc.getPage(slot.origIdx + 1);
+        const totalRot = ((docEntry.origPages[slot.origIdx]?.rot || 0) + slot.extraRot) % 360;
+        const vp1 = page.getViewport({ scale: 1, rotation: totalRot });
+        const targetScale = Math.min(1080 / Math.max(vp1.width, 1), 1.8);
+        const vp = page.getViewport({ scale: targetScale, rotation: totalRot });
+
+        baseCv = document.createElement("canvas");
+        baseCv.width = Math.max(1, Math.round(vp.width));
+        baseCv.height = Math.max(1, Math.round(vp.height));
+        const ctx = baseCv.getContext("2d")!;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, baseCv.width, baseCv.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        bitmapCache.set(baseKey, baseCv);
+      }
+      return baseCv;
+    },
+
+    buildWorkspacePdfBytes: async (slotsOverride) => {
+      const s = get();
+      return await buildMergedPdfBytes(s.sourceDocs, slotsOverride || s.pages);
+    },
+
+    updateSlotEdits: (slotIdx, patch) => {
+      const s = get();
+      if (slotIdx < 0 || slotIdx >= s.pages.length) return;
+      pushUndoSnapshot();
+      const next = s.pages.map((p, i) => (i === slotIdx ? { ...p, ...patch } : p));
+      set({ pages: next });
+      scheduleMetaPersist(get);
+    },
+
+    extractSelectedPdf: async () => {
+      const s = get();
+      const ui = useUiStore.getState();
+      const selected = s.pages.filter((p) => p.selected);
+      if (!selected.length) return;
+
+      set({ busy: true, busyLabel: ui.lang === "zh" ? "正在导出所选页面..." : "Exporting selected pages..." });
+      try {
+        const bytes = await buildMergedPdfBytes(s.sourceDocs, selected);
+        const firstDoc = s.sourceDocs.get(s.docOrder[0]);
+        const stem = (firstDoc?.name || "ShibaPDF").replace(/\.pdf$/i, "");
+        await saveBlobToDisk(
+          new Blob([bytes as unknown as BlobPart], { type: "application/pdf" }),
+          `${stem}_extracted_${selected.length}P.pdf`
+        );
+        ui.pushToast(
+          ui.lang === "zh" ? `已导出 ${selected.length} 页 PDF` : `Exported ${selected.length}-page PDF`,
+          "success"
+        );
+      } catch (err: any) {
+        ui.pushToast(ui.t("errExportPdf") + (err?.message || String(err)), "error");
+      } finally {
+        set({ busy: false, busyLabel: "" });
+      }
+    },
+
+    exportAllMergedPdf: async () => {
+      const s = get();
+      const ui = useUiStore.getState();
+      if (!s.pages.length) return;
+
+      set({ busy: true, busyLabel: ui.lang === "zh" ? "正在导出合并 PDF..." : "Exporting merged PDF..." });
+      try {
+        const bytes = await buildMergedPdfBytes(s.sourceDocs, s.pages);
+        const firstDoc = s.sourceDocs.get(s.docOrder[0]);
+        const stem = (firstDoc?.name || "ShibaPDF").replace(/\.pdf$/i, "");
+        const suffix = s.docOrder.length > 1 ? "_merged" : "_edited";
+        await saveBlobToDisk(
+          new Blob([bytes as unknown as BlobPart], { type: "application/pdf" }),
+          `${stem}${suffix}.pdf`
+        );
+        ui.pushToast(
+          ui.lang === "zh" ? `已导出 ${s.pages.length} 页 PDF` : `Exported ${s.pages.length}-page PDF`,
+          "success"
+        );
+      } catch (err: any) {
+        ui.pushToast(ui.t("errExportPdf") + (err?.message || String(err)), "error");
+      } finally {
+        set({ busy: false, busyLabel: "" });
+      }
+    },
+
+    exportSelectedImages: async (format = "png", dpi = 300) => {
+      const s = get();
+      const ui = useUiStore.getState();
+      const selected = s.pages.filter((p) => p.selected);
+      if (!selected.length) return;
+
+      set({ busy: true, busyLabel: ui.lang === "zh" ? "正在渲染高清图片..." : "Rendering high-res images..." });
+      try {
+        const firstDoc = s.sourceDocs.get(s.docOrder[0]);
+        const stem = (firstDoc?.name || "ShibaPDF").replace(/\.pdf$/i, "");
+        const res = await ShibaConvert.exportSlotsAsImages(s.sourceDocs, selected, stem, format, dpi);
+        await saveBlobToDisk(res.blob, res.filename);
+        ui.pushToast(
+          ui.lang === "zh" ? `已导出 ${res.filename}` : `Exported ${res.filename}`,
+          "success"
+        );
+      } catch (err: any) {
+        ui.pushToast(ui.t("errExportPdf") + (err?.message || String(err)), "error");
+      } finally {
+        set({ busy: false, busyLabel: "" });
+      }
+    }
+  };
+});

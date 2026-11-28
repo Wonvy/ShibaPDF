@@ -2,6 +2,11 @@
 node_modules/
 npm-debug.log*
 
+# Build Outputs
+dist/
+dist-offline/
+src-tauri/target/
+
 # OS & Editor
 .DS_Store
 Thumbs.db
