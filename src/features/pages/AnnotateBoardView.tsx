@@ -1,24 +1,44 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Circle, Download, MoveUpRight, Pencil, Square, Trash2, Undo2 } from "lucide-react";
+import {
+  Circle,
+  Download,
+  FileText,
+  Hand,
+  MessageSquarePlus,
+  MousePointer2,
+  MoveUpRight,
+  Pencil,
+  Square,
+  Trash2,
+  Undo2,
+  ZoomIn,
+  ZoomOut
+} from "lucide-react";
+import { PDFLib } from "@/core/pdf-runtime";
 import { ShibaAnnotate } from "@/core/engines";
 import { saveBlobToDisk } from "@/platform/files";
 import { useUiStore } from "@/store/useUiStore";
 import { useWorkspaceStore, type PageSlot } from "@/store/useWorkspaceStore";
 
-type AnnTool = "rect" | "ellipse" | "arrow" | "pen";
+type AnnTool = "pan" | "select" | "rect" | "ellipse" | "arrow" | "pen" | "note";
 
 export function AnnotateBoardView() {
   const { lang, pushToast, t } = useUiStore();
-  const { pages, sourceDocs, docOrder, getSlotPreviewCanvas } = useWorkspaceStore();
+  const { pages, sourceDocs, docOrder, getSlotPreviewCanvas, buildWorkspacePdfBytes } = useWorkspaceStore();
 
   const [tool, setTool] = useState<AnnTool>("rect");
   const [color, setColor] = useState("#e03e3e");
   const [strokeW, setStrokeW] = useState(3.5);
   const [annotations, setAnnotations] = useState<any[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [scale, setScale] = useState(0.75);
+  const [pan, setPan] = useState({ x: 36, y: 28 });
   const [exporting, setExporting] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef<any | null>(null);
+  const panStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
+  const moveAnnRef = useRef<{ id: string; lastX: number; lastY: number } | null>(null);
 
   const layout = useMemo(() => {
     if (!pages.length || !ShibaAnnotate?.computeBoardLayout) return { boardW: 900, boardH: 600, placements: [] };
@@ -56,14 +76,13 @@ export function AnnotateBoardView() {
 
     const all = draftAnn ? [...annotations, draftAnn] : annotations;
     all.forEach((ann) => {
-      if (ann.type === "note") ShibaAnnotate.drawNoteCalloutOnCanvas(ctx, ann);
-      else ShibaAnnotate.drawSingleAnnotationOnCtx(ctx, ann, false);
+      ShibaAnnotate.drawSingleAnnotationOnCtx(ctx, ann, ann.id === selectedId);
     });
   };
 
   useEffect(() => {
     void redrawBoard();
-  }, [layout, annotations]);
+  }, [layout, annotations, selectedId]);
 
   const getBoardCoords = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     const cv = canvasRef.current!;
@@ -74,9 +93,47 @@ export function AnnotateBoardView() {
     };
   };
 
+  const handleWheel = (ev: React.WheelEvent) => {
+    if (!ev.ctrlKey && !ev.metaKey) return;
+    ev.preventDefault();
+    setScale((s) => Math.max(0.25, Math.min(2.2, Number((s + (ev.deltaY < 0 ? 0.1 : -0.1)).toFixed(2)))));
+  };
+
   const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
     ev.currentTarget.setPointerCapture(ev.pointerId);
+    if (tool === "pan" || ev.button === 1) {
+      panStartRef.current = { x: ev.clientX, y: ev.clientY, origX: pan.x, origY: pan.y };
+      return;
+    }
+
     const pt = getBoardCoords(ev);
+
+    if (tool === "select") {
+      const hit = ShibaAnnotate.hitTestShapes(annotations, pt.x, pt.y);
+      setSelectedId(hit ? hit.id : null);
+      if (hit) {
+        moveAnnRef.current = { id: hit.id, lastX: pt.x, lastY: pt.y };
+      }
+      return;
+    }
+
+    if (tool === "note") {
+      const noteText = window.prompt(lang === "zh" ? "输入页边批注文字：" : "Enter margin callout note:", "");
+      if (noteText && noteText.trim()) {
+        const newNote = {
+          id: `a_${Date.now()}`,
+          type: "note",
+          x: pt.x,
+          y: pt.y,
+          text: noteText.trim(),
+          color
+        };
+        setAnnotations((prev) => [...prev, newNote]);
+        setSelectedId(newNote.id);
+      }
+      return;
+    }
+
     if (tool === "rect" || tool === "ellipse") {
       drawingRef.current = { id: `a_${Date.now()}`, type: tool, x: pt.x, y: pt.y, w: 0, h: 0, color, strokeW };
     } else if (tool === "arrow") {
@@ -87,6 +144,30 @@ export function AnnotateBoardView() {
   };
 
   const handlePointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+    if (panStartRef.current) {
+      const ps = panStartRef.current;
+      setPan({ x: ps.origX + (ev.clientX - ps.x), y: ps.origY + (ev.clientY - ps.y) });
+      return;
+    }
+
+    if (moveAnnRef.current) {
+      const pt = getBoardCoords(ev);
+      const mv = moveAnnRef.current;
+      const dx = pt.x - mv.lastX;
+      const dy = pt.y - mv.lastY;
+      mv.lastX = pt.x;
+      mv.lastY = pt.y;
+      setAnnotations((prev) =>
+        prev.map((a) => {
+          if (a.id !== mv.id) return a;
+          const clone = structuredClone(a);
+          ShibaAnnotate.moveAnnotation(clone, dx, dy);
+          return clone;
+        })
+      );
+      return;
+    }
+
     const cur = drawingRef.current;
     if (!cur) return;
     const pt = getBoardCoords(ev);
@@ -103,6 +184,8 @@ export function AnnotateBoardView() {
   };
 
   const handlePointerUp = () => {
+    panStartRef.current = null;
+    moveAnnRef.current = null;
     const cur = drawingRef.current;
     if (!cur) return;
     drawingRef.current = null;
@@ -120,13 +203,32 @@ export function AnnotateBoardView() {
     setAnnotations((prev) => [...prev, cur]);
   };
 
+  const stem = (sourceDocs.get(docOrder[0])?.name || "ShibaPDF").replace(/\.pdf$/i, "");
+
   const handleExportPng = async () => {
     setExporting(true);
     try {
       const blob = await ShibaAnnotate.exportReviewBoardPngBlob(layout, getSlotPreviewCanvas, annotations);
-      const stem = (sourceDocs.get(docOrder[0])?.name || "ShibaPDF").replace(/\.pdf$/i, "");
       await saveBlobToDisk(blob, `${stem}_markup_review.png`);
-      pushToast(lang === "zh" ? "已导出高清设计批注图" : "Exported markup review PNG", "success");
+      pushToast(lang === "zh" ? "已导出高清设计批注 PNG" : "Exported markup review PNG", "success");
+    } catch (err: any) {
+      pushToast(t("errExportPdf") + (err?.message || String(err)), "error");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    setExporting(true);
+    try {
+      const mergedBytes = await buildWorkspacePdfBytes();
+      const preparedDoc = await PDFLib.PDFDocument.load(mergedBytes, { ignoreEncryption: true });
+      const outBytes = await ShibaAnnotate.exportAnnotatedPdfBytes(preparedDoc, layout, annotations);
+      await saveBlobToDisk(
+        new Blob([outBytes as unknown as BlobPart], { type: "application/pdf" }),
+        `${stem}_markup_review.pdf`
+      );
+      pushToast(lang === "zh" ? "已导出设计批注 PDF" : "Exported markup PDF", "success");
     } catch (err: any) {
       pushToast(t("errExportPdf") + (err?.message || String(err)), "error");
     } finally {
@@ -137,14 +239,17 @@ export function AnnotateBoardView() {
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
       <header className="top-action-strip">
-        <div className="strip-left" style={{ gap: 8 }}>
+        <div className="strip-left" style={{ gap: 6, flexWrap: "wrap" }}>
           <div className="soft-pills">
             {(
               [
+                ["pan", Hand, lang === "zh" ? "漫游" : "Pan"],
+                ["select", MousePointer2, lang === "zh" ? "选择" : "Select"],
                 ["rect", Square, lang === "zh" ? "框选" : "Rect"],
                 ["ellipse", Circle, lang === "zh" ? "圈选" : "Circle"],
                 ["arrow", MoveUpRight, lang === "zh" ? "箭头" : "Arrow"],
-                ["pen", Pencil, lang === "zh" ? "画笔" : "Pen"]
+                ["pen", Pencil, lang === "zh" ? "画笔" : "Pen"],
+                ["note", MessageSquarePlus, lang === "zh" ? "文字批注" : "Note"]
               ] as const
             ).map(([k, Icon, lbl]) => (
               <button
@@ -167,51 +272,80 @@ export function AnnotateBoardView() {
             step={0.5}
             value={strokeW}
             onChange={(e) => setStrokeW(parseFloat(e.target.value))}
-            style={{ width: 68 }}
+            style={{ width: 64 }}
           />
+
+          <button type="button" className="ghost-btn icon-only-btn" onClick={() => setScale((s) => Math.max(0.25, +(s - 0.1).toFixed(2)))}>
+            <ZoomOut size={13} />
+          </button>
+          <span style={{ fontSize: 12, minWidth: 38, textAlign: "center" }}>{Math.round(scale * 100)}%</span>
+          <button type="button" className="ghost-btn icon-only-btn" onClick={() => setScale((s) => Math.min(2.2, +(s + 0.1).toFixed(2)))}>
+            <ZoomIn size={13} />
+          </button>
 
           <button
             type="button"
             className="ghost-btn"
             disabled={!annotations.length}
             onClick={() => setAnnotations((a) => a.slice(0, -1))}
+            title="Undo"
           >
             <Undo2 size={14} />
           </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={!annotations.length}
-            onClick={() => setAnnotations([])}
-          >
-            <Trash2 size={14} />
-          </button>
+          {selectedId && (
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => {
+                setAnnotations((a) => a.filter((x) => x.id !== selectedId));
+                setSelectedId(null);
+              }}
+              title="Delete Selected"
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
         </div>
 
-        <div className="strip-right">
+        <div className="strip-right" style={{ gap: 6 }}>
+          <button type="button" className="ghost-btn" disabled={exporting} onClick={handleExportPdf}>
+            <FileText size={14} />
+            <span>{lang === "zh" ? "导出批注 PDF" : "Export PDF"}</span>
+          </button>
           <button type="button" className="primary-btn" disabled={exporting} onClick={handleExportPng}>
             <Download size={14} />
-            <span>{lang === "zh" ? "导出高清批注 PNG" : "Export Review PNG"}</span>
+            <span>{lang === "zh" ? "导出高清 PNG" : "Export PNG"}</span>
           </button>
         </div>
       </header>
 
-      <div className="stage-viewport align-top" style={{ flex: 1, overflow: "auto", padding: 20 }}>
-        <canvas
-          ref={canvasRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+      <div
+        className="stage-viewport freeform-mode"
+        onWheel={handleWheel}
+        style={{ flex: 1, overflow: "hidden", position: "relative", background: "#d9d9d6" }}
+      >
+        <div
           style={{
-            maxWidth: "100%",
-            height: "auto",
-            borderRadius: 8,
-            cursor: "crosshair",
-            touchAction: "none",
-            boxShadow: "0 8px 28px rgba(0,0,0,0.14)"
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
+            transformOrigin: "0 0",
+            display: "inline-block"
           }}
-        />
+        >
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            style={{
+              display: "block",
+              borderRadius: 8,
+              cursor: tool === "pan" ? "grab" : tool === "select" ? "default" : "crosshair",
+              touchAction: "none",
+              boxShadow: "0 12px 36px rgba(0,0,0,0.2)"
+            }}
+          />
+        </div>
       </div>
     </div>
   );

@@ -30,7 +30,7 @@ export const ShibaImpose = win.ShibaImpose;
 export const ShibaConvert = win.ShibaConvert;
 export const ShibaImageEdit = win.ShibaImageEdit;
 export const ShibaAnnotate = win.ShibaAnnotate;
-export const ShibaFlipbook3D = win.ShibaFlipbook3D;
+export const ShibaFlipbook3D = win.ShibaFlipbook;
 
 export function translate(lang: "zh" | "en", key: string, vars?: Record<string, string | number>): string {
   const dict = SHIBA_I18N?.[lang] || SHIBA_I18N?.zh || {};

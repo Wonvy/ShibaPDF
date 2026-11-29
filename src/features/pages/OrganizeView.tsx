@@ -6,6 +6,7 @@ import {
   PanelRightOpen,
   Redo2,
   RotateCw,
+  SquarePen,
   Trash2,
   Undo2
 } from "lucide-react";
@@ -299,11 +300,12 @@ export function OrganizeTopStrip() {
 }
 
 export function OrganizeView() {
-  const { orgPreviewOpen, orgGridScale } = useUiStore();
+  const { orgPreviewOpen, orgGridScale, setPagesSub } = useUiStore();
   const {
     pages,
     sourceDocs,
     previewSlotIdx,
+    setActiveSlotIdx,
     setPreviewSlotIdx,
     toggleSelectSlot,
     rotateSlot,
@@ -421,6 +423,19 @@ export function OrganizeView() {
                     {slot.extraRot ? ` · ${slot.extraRot}°` : ""}
                   </span>
                   <div style={{ display: "flex", gap: 4 }}>
+                    <button
+                      type="button"
+                      className="ghost-btn icon-only-btn"
+                      style={{ width: 24, height: 24 }}
+                      title="Edit Text / Image"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setActiveSlotIdx(idx);
+                        setPagesSub("text");
+                      }}
+                    >
+                      <SquarePen size={12} />
+                    </button>
                     <button
                       type="button"
                       className="ghost-btn icon-only-btn"

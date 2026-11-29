@@ -1,22 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Contrast, Download, Grid2x2, Scissors } from "lucide-react";
+import { BookOpen, Contrast, Download, Grid2x2, Maximize2, Scissors } from "lucide-react";
 import { PDFLib } from "@/core/pdf-runtime";
 import { ShibaImpose, ShibaPrepress } from "@/core/engines";
 import { saveBlobToDisk } from "@/platform/files";
 import { useUiStore } from "@/store/useUiStore";
 import { useWorkspaceStore, type PageSlot } from "@/store/useWorkspaceStore";
+import { Flipbook3DModal } from "./Flipbook3DModal";
 
 const MM_TO_PT = 72.0 / 25.4;
 
-function normVisualToPdfRect(crop: { x: number; y: number; width: number; height: number }, totalRot: number, r: { u: number; v: number; uw: number; vh: number }) {
+function normVisualToPdfRect(
+  crop: { x: number; y: number; width: number; height: number },
+  totalRot: number,
+  r: { u: number; v: number; uw: number; vh: number }
+) {
   const rot = ((totalRot % 360) + 360) % 360;
   if (rot === 90) {
-    return {
-      x: crop.x + r.v * crop.width,
-      y: crop.y + r.u * crop.height,
-      w: r.vh * crop.width,
-      h: r.uw * crop.height
-    };
+    return { x: crop.x + r.v * crop.width, y: crop.y + r.u * crop.height, w: r.vh * crop.width, h: r.uw * crop.height };
   }
   if (rot === 180) {
     return {
@@ -45,11 +45,13 @@ function normVisualToPdfRect(crop: { x: number; y: number; width: number; height
 function SheetPreviewCard({
   sheet,
   idx,
+  targetCssW,
   cropMarks,
   blankLabel
 }: {
   sheet: any;
   idx: number;
+  targetCssW: number;
   cropMarks: boolean;
   blankLabel: string;
 }) {
@@ -76,7 +78,7 @@ function SheetPreviewCard({
         await ShibaImpose.renderImposedSheetPreview(
           canvasRef.current,
           sheet,
-          440,
+          targetCssW,
           renderUnitFn,
           cropMarks,
           blankLabel
@@ -86,7 +88,7 @@ function SheetPreviewCard({
     return () => {
       cancelled = true;
     };
-  }, [sheet, cropMarks, blankLabel, getSlotPreviewCanvas]);
+  }, [sheet, targetCssW, cropMarks, blankLabel, getSlotPreviewCanvas]);
 
   return (
     <div
@@ -115,17 +117,25 @@ export function PrepressView() {
   const { prepressSub, lang, pushToast, t } = useUiStore();
   const { pages, sourceDocs, docOrder, getSlotPreviewCanvas, buildWorkspacePdfBytes } = useWorkspaceStore();
 
-  // Imposition params
-  const [imposeType, setImposeType] = useState<"booklet" | "perfect" | "spread2up" | "nup">("booklet");
+  // Imposition params (all 6 modes!)
+  const [imposeType, setImposeType] = useState<"booklet" | "perfect" | "spread2up" | "fold" | "nup" | "steprepeat">("booklet");
+  const [imposeView, setImposeView] = useState<"grid" | "single">("grid");
+  const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [sheetPreset, setSheetPreset] = useState<string>("auto");
   const [nup, setNup] = useState<number>(4);
+  const [sigPages, setSigPages] = useState<number>(8);
+  const [spineGrindMm, setSpineGrindMm] = useState<number>(0);
+  const [foldPanels, setFoldPanels] = useState<number>(3);
   const [gutterMm, setGutterMm] = useState<number>(0);
   const [cropMarks, setCropMarks] = useState<boolean>(true);
   const [autoSplitSpreads, setAutoSplitSpreads] = useState<boolean>(true);
   const [imposeK100, setImposeK100] = useState<boolean>(true);
+  const [flipbookOpen, setFlipbookOpen] = useState<boolean>(false);
 
-  // Split params
-  const [bleedMm, setBleedMm] = useState<number>(3);
+  // Split params (independent 4-side bleed + LTR/RTL + landscape-only)
+  const [bleed, setBleed] = useState({ top: 3, bottom: 3, left: 3, right: 3 });
+  const [readingDir, setReadingDir] = useState<"ltr" | "rtl">("ltr");
+  const [onlyLandscape, setOnlyLandscape] = useState<boolean>(true);
   const [moveFirstToLast, setMoveFirstToLast] = useState<boolean>(true);
   const [splitK100, setSplitK100] = useState<boolean>(true);
   const [splitPreviewIdx, setSplitPreviewIdx] = useState<number>(0);
@@ -152,15 +162,30 @@ export function PrepressView() {
       type: imposeType,
       sheetPreset,
       nup,
+      sigPages,
+      spineGrindMm,
+      foldPanels,
       gutterMm,
       cropMarks,
       autoSplitSpreads,
       spreadFirstBackFront: true,
       spreadBleedMm: 0
     });
-  }, [prepressSub, pages, sourceDocs, imposeType, sheetPreset, nup, gutterMm, cropMarks, autoSplitSpreads]);
+  }, [
+    prepressSub,
+    pages,
+    sourceDocs,
+    imposeType,
+    sheetPreset,
+    nup,
+    sigPages,
+    spineGrindMm,
+    foldPanels,
+    gutterMm,
+    cropMarks,
+    autoSplitSpreads
+  ]);
 
-  // Render Split Spread preview with cut & bleed guide lines
   useEffect(() => {
     if (prepressSub !== "split" || !pages.length) return;
     let cancelled = false;
@@ -174,33 +199,30 @@ export function PrepressView() {
       const ctx = dst.getContext("2d")!;
       ctx.drawImage(cv, 0, 0);
 
-      // Draw center cut line & outer bleed trim guide
       const slot = pages[idx];
       const sz = getSlotSizePt(slot);
-      const bleedPxX = ((bleedMm * MM_TO_PT) / Math.max(1, sz.wPt)) * dst.width;
-      const bleedPxY = ((bleedMm * MM_TO_PT) / Math.max(1, sz.hPt)) * dst.height;
+      const bTop = ((bleed.top * MM_TO_PT) / Math.max(1, sz.hPt)) * dst.height;
+      const bBottom = ((bleed.bottom * MM_TO_PT) / Math.max(1, sz.hPt)) * dst.height;
+      const bLeft = ((bleed.left * MM_TO_PT) / Math.max(1, sz.wPt)) * dst.width;
+      const bRight = ((bleed.right * MM_TO_PT) / Math.max(1, sz.wPt)) * dst.width;
 
       ctx.save();
       ctx.strokeStyle = "#e03e3e";
       ctx.lineWidth = Math.max(2, dst.width * 0.0022);
       ctx.setLineDash([8, 6]);
-      // Center spine split
       ctx.beginPath();
       ctx.moveTo(dst.width / 2, 0);
       ctx.lineTo(dst.width / 2, dst.height);
       ctx.stroke();
 
-      // Outer bleed box
-      if (bleedMm > 0) {
-        ctx.strokeStyle = "#2563eb";
-        ctx.strokeRect(bleedPxX, bleedPxY, dst.width - bleedPxX * 2, dst.height - bleedPxY * 2);
-      }
+      ctx.strokeStyle = "#2563eb";
+      ctx.strokeRect(bLeft, bTop, Math.max(10, dst.width - bLeft - bRight), Math.max(10, dst.height - bTop - bBottom));
       ctx.restore();
     })();
     return () => {
       cancelled = true;
     };
-  }, [prepressSub, splitPreviewIdx, pages, bleedMm, getSlotPreviewCanvas]);
+  }, [prepressSub, splitPreviewIdx, pages, bleed, getSlotPreviewCanvas]);
 
   const handleExportImposed = async () => {
     if (!plan) return;
@@ -234,7 +256,10 @@ export function PrepressView() {
       }
 
       const outDoc = await PDFLib.PDFDocument.create();
-      const bPt = Math.max(0, bleedMm) * MM_TO_PT;
+      const bTop = Math.max(0, bleed.top) * MM_TO_PT;
+      const bBottom = Math.max(0, bleed.bottom) * MM_TO_PT;
+      const bLeft = Math.max(0, bleed.left) * MM_TO_PT;
+      const bRight = Math.max(0, bleed.right) * MM_TO_PT;
       const srcCount = srcDoc.getPageCount();
       const generated: any[] = [];
 
@@ -243,7 +268,7 @@ export function PrepressView() {
         const { width, height } = srcPg.getSize();
         const isLandscape = width > height * 1.15;
 
-        if (!isLandscape) {
+        if (onlyLandscape && !isLandscape) {
           const [cp] = await outDoc.copyPages(srcDoc, [i]);
           generated.push(cp);
           continue;
@@ -251,11 +276,14 @@ export function PrepressView() {
 
         const [leftPg, rightPg] = await outDoc.copyPages(srcDoc, [i, i]);
         const midX = width / 2;
-        leftPg.setCropBox(bPt, bPt, Math.max(10, midX - bPt), Math.max(10, height - bPt * 2));
-        leftPg.setMediaBox(bPt, bPt, Math.max(10, midX - bPt), Math.max(10, height - bPt * 2));
-        rightPg.setCropBox(midX, bPt, Math.max(10, midX - bPt), Math.max(10, height - bPt * 2));
-        rightPg.setMediaBox(midX, bPt, Math.max(10, midX - bPt), Math.max(10, height - bPt * 2));
-        generated.push(leftPg, rightPg);
+        const hTrim = Math.max(10, height - bTop - bBottom);
+        leftPg.setCropBox(bLeft, bBottom, Math.max(10, midX - bLeft), hTrim);
+        leftPg.setMediaBox(bLeft, bBottom, Math.max(10, midX - bLeft), hTrim);
+        rightPg.setCropBox(midX, bBottom, Math.max(10, midX - bRight), hTrim);
+        rightPg.setMediaBox(midX, bBottom, Math.max(10, midX - bRight), hTrim);
+
+        if (readingDir === "rtl") generated.push(rightPg, leftPg);
+        else generated.push(leftPg, rightPg);
       }
 
       if (moveFirstToLast && generated.length > 2) {
@@ -300,17 +328,22 @@ export function PrepressView() {
   };
 
   if (prepressSub === "impose") {
+    const sheets = plan?.sheets || [];
+    const safeSheetIdx = Math.min(activeSheetIdx, Math.max(0, sheets.length - 1));
+
     return (
       <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
         <header className="top-action-strip">
-          <div className="strip-left" style={{ flexWrap: "wrap", gap: 8 }}>
+          <div className="strip-left" style={{ flexWrap: "wrap", gap: 6 }}>
             <div className="soft-pills">
               {(
                 [
                   ["booklet", lang === "zh" ? "骑马钉" : "Booklet"],
                   ["perfect", lang === "zh" ? "胶装折手" : "Perfect"],
                   ["spread2up", "2-Up"],
-                  ["nup", "N-Up"]
+                  ["fold", lang === "zh" ? "折页" : "Fold"],
+                  ["nup", "N-Up"],
+                  ["steprepeat", lang === "zh" ? "联拼" : "Step&Rep"]
                 ] as const
               ).map(([k, lbl]) => (
                 <button
@@ -324,19 +357,60 @@ export function PrepressView() {
               ))}
             </div>
 
-            {imposeType === "nup" && (
+            {imposeType === "perfect" && (
+              <>
+                <select value={sigPages} onChange={(e) => setSigPages(Number(e.target.value))} style={{ height: 28, borderRadius: 7, fontSize: 12 }}>
+                  <option value={8}>8P/贴</option>
+                  <option value={16}>16P/贴</option>
+                </select>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+                  <span>{lang === "zh" ? "铣背" : "Grind"}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10}
+                    step={0.5}
+                    value={spineGrindMm}
+                    onChange={(e) => setSpineGrindMm(Number(e.target.value) || 0)}
+                    style={{ width: 46, height: 26, borderRadius: 6, padding: "0 4px" }}
+                  />
+                  <span>mm</span>
+                </label>
+              </>
+            )}
+
+            {imposeType === "fold" && (
               <div className="soft-pills">
-                {[2, 4, 8].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    className={`soft-pill${nup === n ? " active" : ""}`}
-                    onClick={() => setNup(n)}
-                  >
-                    {n}-Up
+                {[2, 3, 4].map((p) => (
+                  <button key={p} type="button" className={`soft-pill${foldPanels === p ? " active" : ""}`} onClick={() => setFoldPanels(p)}>
+                    {p}{lang === "zh" ? "折" : "P"}
                   </button>
                 ))}
               </div>
+            )}
+
+            {(imposeType === "nup" || imposeType === "steprepeat") && (
+              <>
+                <div className="soft-pills">
+                  {[2, 4, 8].map((n) => (
+                    <button key={n} type="button" className={`soft-pill${nup === n ? " active" : ""}`} onClick={() => setNup(n)}>
+                      {n}-Up
+                    </button>
+                  ))}
+                </div>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+                  <span>{lang === "zh" ? "间距" : "Gutter"}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={gutterMm}
+                    onChange={(e) => setGutterMm(Number(e.target.value) || 0)}
+                    style={{ width: 46, height: 26, borderRadius: 6, padding: "0 4px" }}
+                  />
+                  <span>mm</span>
+                </label>
+              </>
             )}
 
             <select
@@ -353,66 +427,84 @@ export function PrepressView() {
 
             <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
               <input type="checkbox" checked={cropMarks} onChange={(e) => setCropMarks(e.target.checked)} />
-              <span>{lang === "zh" ? "K100 裁切线" : "Crop Marks"}</span>
+              <span>{lang === "zh" ? "裁切线" : "Marks"}</span>
             </label>
 
             <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
               <input type="checkbox" checked={autoSplitSpreads} onChange={(e) => setAutoSplitSpreads(e.target.checked)} />
-              <span>{lang === "zh" ? "自动拆跨页" : "Auto-Split Spreads"}</span>
+              <span>{lang === "zh" ? "自动拆跨页" : "Split"}</span>
             </label>
 
             <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
               <input type="checkbox" checked={imposeK100} onChange={(e) => setImposeK100(e.target.checked)} />
               <span>K100</span>
             </label>
-
-            {imposeType === "nup" && (
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
-                <span>{lang === "zh" ? "间距" : "Gutter"}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={20}
-                  value={gutterMm}
-                  onChange={(e) => setGutterMm(Number(e.target.value) || 0)}
-                  style={{ width: 48, height: 26, borderRadius: 6, padding: "0 6px" }}
-                />
-                <span>mm</span>
-              </label>
-            )}
           </div>
 
-          <div className="strip-right">
+          <div className="strip-right" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => setImposeView((v) => (v === "grid" ? "single" : "grid"))}
+            >
+              <Maximize2 size={13} />
+              <span>{imposeView === "grid" ? (lang === "zh" ? "单版大图" : "Single") : lang === "zh" ? "网格总览" : "Grid"}</span>
+            </button>
+            <button type="button" className="ghost-btn" onClick={() => setFlipbookOpen(true)}>
+              <BookOpen size={14} />
+              <span>{lang === "zh" ? "3D 翻页" : "3D Book"}</span>
+            </button>
             <button className="primary-btn" type="button" disabled={working || !plan} onClick={handleExportImposed}>
               <Download size={14} />
               <span>
-                {lang === "zh"
-                  ? `导出拼版 (${plan?.sheets?.length || 0} 版)`
-                  : `Export Imposed (${plan?.sheets?.length || 0})`}
+                {lang === "zh" ? `导出拼版 (${sheets.length} 版)` : `Export (${sheets.length})`}
               </span>
             </button>
           </div>
         </header>
 
         <div className="stage-viewport align-top" style={{ flex: 1, overflow: "auto", padding: 20 }}>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))",
-              gap: 16
-            }}
-          >
-            {(plan?.sheets || []).map((sheet: any, idx: number) => (
-              <SheetPreviewCard
-                key={idx}
-                sheet={sheet}
-                idx={idx}
-                cropMarks={cropMarks}
-                blankLabel={lang === "zh" ? "空白页" : "Blank"}
-              />
-            ))}
-          </div>
+          {imposeView === "grid" ? (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))", gap: 16 }}>
+              {sheets.map((sheet: any, idx: number) => (
+                <div key={idx} onClick={() => { setActiveSheetIdx(idx); setImposeView("single"); }} style={{ cursor: "pointer" }}>
+                  <SheetPreviewCard
+                    sheet={sheet}
+                    idx={idx}
+                    targetCssW={440}
+                    cropMarks={cropMarks}
+                    blankLabel={lang === "zh" ? "空白页" : "Blank"}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div style={{ maxWidth: 920, margin: "0 auto", display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 8, fontSize: 13 }}>
+                <button type="button" className="ghost-btn" disabled={safeSheetIdx <= 0} onClick={() => setActiveSheetIdx((i) => Math.max(0, i - 1))}>
+                  ←
+                </button>
+                <span>
+                  {safeSheetIdx + 1} / {sheets.length}
+                </span>
+                <button type="button" className="ghost-btn" disabled={safeSheetIdx >= sheets.length - 1} onClick={() => setActiveSheetIdx((i) => Math.min(sheets.length - 1, i + 1))}>
+                  →
+                </button>
+              </div>
+              {sheets[safeSheetIdx] && (
+                <SheetPreviewCard
+                  sheet={sheets[safeSheetIdx]}
+                  idx={safeSheetIdx}
+                  targetCssW={860}
+                  cropMarks={cropMarks}
+                  blankLabel={lang === "zh" ? "空白页" : "Blank"}
+                />
+              )}
+            </div>
+          )}
         </div>
+
+        <Flipbook3DModal open={flipbookOpen} onClose={() => setFlipbookOpen(false)} />
       </div>
     );
   }
@@ -421,41 +513,61 @@ export function PrepressView() {
     return (
       <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
         <header className="top-action-strip">
-          <div className="strip-left" style={{ gap: 10, flexWrap: "wrap" }}>
+          <div className="strip-left" style={{ gap: 8, flexWrap: "wrap" }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 13 }}>
               <Scissors size={15} />
               <span>{t("navSubSplit")}</span>
             </span>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-              <span>{lang === "zh" ? "外缘裁切出血" : "Outer Bleed"}</span>
-              <input
-                type="number"
-                min={0}
-                max={20}
-                step={0.5}
-                value={bleedMm}
-                onChange={(e) => setBleedMm(Math.max(0, Number(e.target.value) || 0))}
-                style={{ width: 54, height: 26, borderRadius: 6, padding: "0 6px" }}
-              />
-              <span>mm</span>
+
+            {(["top", "bottom", "left", "right"] as const).map((side) => (
+              <label key={side} style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 12 }}>
+                <span>
+                  {side === "top"
+                    ? lang === "zh" ? "上" : "T"
+                    : side === "bottom"
+                      ? lang === "zh" ? "下" : "B"
+                      : side === "left"
+                        ? lang === "zh" ? "左" : "L"
+                        : lang === "zh" ? "右" : "R"}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={25}
+                  step={0.5}
+                  value={bleed[side]}
+                  onChange={(e) => setBleed((b) => ({ ...b, [side]: Math.max(0, Number(e.target.value) || 0) }))}
+                  style={{ width: 46, height: 26, borderRadius: 6, padding: "0 4px" }}
+                />
+              </label>
+            ))}
+
+            <div className="soft-pills">
+              <button type="button" className={`soft-pill${readingDir === "ltr" ? " active" : ""}`} onClick={() => setReadingDir("ltr")}>
+                LTR
+              </button>
+              <button type="button" className={`soft-pill${readingDir === "rtl" ? " active" : ""}`} onClick={() => setReadingDir("rtl")}>
+                RTL
+              </button>
+            </div>
+
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+              <input type="checkbox" checked={onlyLandscape} onChange={(e) => setOnlyLandscape(e.target.checked)} />
+              <span>{lang === "zh" ? "仅拆横版" : "Landscape Only"}</span>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
-              <input
-                type="checkbox"
-                checked={moveFirstToLast}
-                onChange={(e) => setMoveFirstToLast(e.target.checked)}
-              />
-              <span>{lang === "zh" ? "首跨页 [封底|封面] 自动重排" : "Reorder [Back|Front] Cover"}</span>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+              <input type="checkbox" checked={moveFirstToLast} onChange={(e) => setMoveFirstToLast(e.target.checked)} />
+              <span>{lang === "zh" ? "封底|封面重排" : "Cover Reorder"}</span>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
               <input type="checkbox" checked={splitK100} onChange={(e) => setSplitK100(e.target.checked)} />
-              <span>{lang === "zh" ? "同步转纯黑 K100" : "Apply Pure K100"}</span>
+              <span>K100</span>
             </label>
           </div>
           <div className="strip-right">
             <button className="primary-btn" type="button" disabled={working} onClick={handleExportSplit}>
               <Download size={14} />
-              <span>{lang === "zh" ? "无损拆分导出单页 PDF" : "Export Split Single-Page PDF"}</span>
+              <span>{lang === "zh" ? "无损拆分导出单页 PDF" : "Export Split PDF"}</span>
             </button>
           </div>
         </header>
@@ -465,23 +577,13 @@ export function PrepressView() {
           style={{ flex: 1, overflow: "auto", padding: 24, display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-            <button
-              type="button"
-              className="ghost-btn"
-              disabled={splitPreviewIdx <= 0}
-              onClick={() => setSplitPreviewIdx((i) => Math.max(0, i - 1))}
-            >
+            <button type="button" className="ghost-btn" disabled={splitPreviewIdx <= 0} onClick={() => setSplitPreviewIdx((i) => Math.max(0, i - 1))}>
               ←
             </button>
             <span>
               P{Math.min(splitPreviewIdx + 1, pages.length)} / {pages.length}
             </span>
-            <button
-              type="button"
-              className="ghost-btn"
-              disabled={splitPreviewIdx >= pages.length - 1}
-              onClick={() => setSplitPreviewIdx((i) => Math.min(pages.length - 1, i + 1))}
-            >
+            <button type="button" className="ghost-btn" disabled={splitPreviewIdx >= pages.length - 1} onClick={() => setSplitPreviewIdx((i) => Math.min(pages.length - 1, i + 1))}>
               →
             </button>
           </div>
@@ -502,7 +604,6 @@ export function PrepressView() {
     );
   }
 
-  // K100 Pure Black panel
   return (
     <div style={{ flex: 1, display: "grid", placeItems: "center", padding: 28 }}>
       <div

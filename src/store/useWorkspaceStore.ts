@@ -61,6 +61,7 @@ interface WorkspaceState {
   removeDoc: (docId: string) => void;
   clearAll: () => void;
 
+  setActiveSlotIdx: (idx: number) => void;
   setPreviewSlotIdx: (idx: number) => void;
   toggleSelectSlot: (idx: number, shiftKey?: boolean) => void;
   selectAll: () => void;
@@ -312,6 +313,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         undoStack: [],
         redoStack: []
       });
+    },
+
+    setActiveSlotIdx: (idx) => {
+      const len = get().pages.length;
+      if (!len) return;
+      set({ activeSlotIdx: Math.max(0, Math.min(len - 1, idx)) });
     },
 
     setPreviewSlotIdx: (idx) => {
