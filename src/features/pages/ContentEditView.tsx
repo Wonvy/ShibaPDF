@@ -1,8 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlignCenterHorizontal,
   AlignCenterVertical,
+  AlignEndHorizontal,
   AlignEndVertical,
+  AlignHorizontalDistributeCenter,
+  AlignStartHorizontal,
   AlignStartVertical,
+  AlignVerticalDistributeCenter,
   Bold,
   Download,
   FlipHorizontal,
@@ -17,7 +22,7 @@ import {
   ZoomIn,
   ZoomOut
 } from "lucide-react";
-import { PDFLib } from "@/core/pdf-runtime";
+import { PDFLib, pdfjsLib } from "@/core/pdf-runtime";
 import { ShibaImageEdit, ShibaPrepress } from "@/core/engines";
 import { openFilesWithPicker, saveBlobToDisk } from "@/platform/files";
 import { useUiStore } from "@/store/useUiStore";
@@ -30,6 +35,7 @@ interface TextEditItem {
   v: number;
   text: string;
   fontPt: number;
+  fontFamily?: string;
   ascent?: number;
   color: string;
   bold: boolean;
@@ -41,6 +47,9 @@ interface TextEditItem {
 
 interface ImageEditItem {
   id: string;
+  origId?: string;
+  xObjKey?: string;
+  origRect?: { u: number; v: number; uw: number; vh: number };
   u: number;
   v: number;
   uw: number;
@@ -50,6 +59,87 @@ interface ImageEditItem {
   flipY?: boolean;
   dataUrl: string;
   hasAlpha?: boolean;
+}
+
+interface OrigImageBox {
+  id: string;
+  xObjKey: string;
+  u: number;
+  v: number;
+  uw: number;
+  vh: number;
+}
+
+const DEFAULT_FONTS = [
+  '-apple-system, "PingFang SC", "Microsoft YaHei", sans-serif',
+  '"Microsoft YaHei", "PingFang SC", sans-serif',
+  '"SimSun", "Songti SC", serif',
+  '"SimHei", "Heiti SC", sans-serif',
+  '"KaiTi", "Kaiti SC", serif',
+  'Georgia, "Times New Roman", serif',
+  '"Courier New", monospace'
+];
+
+async function extractOriginalImageBoxes(pdfJsDoc: any, pageOneBased: number): Promise<OrigImageBox[]> {
+  try {
+    const pg = await pdfJsDoc.getPage(pageOneBased);
+    const vp = pg.getViewport({ scale: 1 });
+    const opList = await pg.getOperatorList();
+    const OPS = pdfjsLib.OPS;
+    const stack: number[][] = [];
+    let ctm = [1, 0, 0, 1, 0, 0];
+    const boxes: OrigImageBox[] = [];
+
+    const mul = (m1: number[], m2: number[]) => [
+      m1[0] * m2[0] + m1[2] * m2[1],
+      m1[1] * m2[0] + m1[3] * m2[1],
+      m1[0] * m2[2] + m1[2] * m2[3],
+      m1[1] * m2[2] + m1[3] * m2[3],
+      m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+      m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+    ];
+
+    for (let i = 0; i < opList.fnArray.length; i++) {
+      const fn = opList.fnArray[i];
+      const args = opList.argsArray[i];
+      if (fn === OPS.save) {
+        stack.push([...ctm]);
+      } else if (fn === OPS.restore) {
+        if (stack.length) ctm = stack.pop()!;
+      } else if (fn === OPS.transform && args && args.length >= 6) {
+        ctm = mul(ctm, args);
+      } else if (fn === OPS.paintImageXObject || fn === (OPS as any).paintJpegXObject) {
+        const m = mul(vp.transform, ctm);
+        const pts = [
+          [m[4], m[5]],
+          [m[0] + m[4], m[1] + m[5]],
+          [m[2] + m[4], m[3] + m[5]],
+          [m[0] + m[2] + m[4], m[1] + m[3] + m[5]]
+        ];
+        const xs = pts.map((p) => p[0]);
+        const ys = pts.map((p) => p[1]);
+        const minX = Math.max(0, Math.min(...xs));
+        const maxX = Math.min(vp.width, Math.max(...xs));
+        const minY = Math.max(0, Math.min(...ys));
+        const maxY = Math.min(vp.height, Math.max(...ys));
+        const uw = (maxX - minX) / Math.max(1, vp.width);
+        const vh = (maxY - minY) / Math.max(1, vp.height);
+        if (uw >= 0.03 && vh >= 0.03) {
+          boxes.push({
+            id: `origImg_${pageOneBased}_${i}`,
+            xObjKey: String(args?.[0] || ""),
+            u: minX / Math.max(1, vp.width),
+            v: minY / Math.max(1, vp.height),
+            uw,
+            vh
+          });
+        }
+      }
+    }
+    return boxes;
+  } catch {
+    return [];
+  }
 }
 
 export function ContentEditView() {
@@ -74,6 +164,8 @@ export function ContentEditView() {
   const [zoom, setZoom] = useState(1.0);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [textSpans, setTextSpans] = useState<any[]>([]);
+  const [origImages, setOrigImages] = useState<OrigImageBox[]>([]);
+  const [sysFonts, setSysFonts] = useState<string[]>([]);
   const [placingNewText, setPlacingNewText] = useState(false);
   const [exporting, setExporting] = useState(false);
 
@@ -134,7 +226,8 @@ export function ContentEditView() {
         }
         if (ed.text) {
           const px = Math.max(10, (ed.fontPt || 14) * (dst.width / 595));
-          ctx.font = `${ed.italic ? "italic " : ""}${ed.bold ? "700" : "400"} ${px}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+          const fam = ed.fontFamily || DEFAULT_FONTS[0];
+          ctx.font = `${ed.italic ? "italic " : ""}${ed.bold ? "700" : "400"} ${px}px ${fam}`;
           ctx.fillStyle = ed.color || "#181817";
           ctx.textBaseline = "alphabetic";
           const asc = ed.ascent || 0.84;
@@ -149,24 +242,86 @@ export function ContentEditView() {
     };
   }, [safeIdx, slot, edits, imgEdits, getSlotPreviewCanvas]);
 
-  // Extract clickable in-place PDF text spans
+  // Extract clickable in-place PDF text spans & original embedded image hotspots
   useEffect(() => {
     if (!slot) return;
     const doc = sourceDocs.get(slot.docId);
-    if (!doc || !ShibaPrepress?.extractPageTextSpans) return;
+    if (!doc) return;
     let cancelled = false;
     void (async () => {
       try {
-        const spans = await ShibaPrepress.extractPageTextSpans(doc.pdfJsDoc, slot.origIdx + 1);
-        if (!cancelled) setTextSpans(spans || []);
+        const [spans, imgs] = await Promise.all([
+          ShibaPrepress?.extractPageTextSpans ? ShibaPrepress.extractPageTextSpans(doc.pdfJsDoc, slot.origIdx + 1) : [],
+          extractOriginalImageBoxes(doc.pdfJsDoc, slot.origIdx + 1)
+        ]);
+        if (!cancelled) {
+          setTextSpans(spans || []);
+          setOrigImages(imgs || []);
+        }
       } catch {
-        if (!cancelled) setTextSpans([]);
+        if (!cancelled) {
+          setTextSpans([]);
+          setOrigImages([]);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
   }, [slot?.docId, slot?.origIdx, sourceDocs]);
+
+  const handleLoadSystemFonts = async () => {
+    const q = (window as any).queryLocalFonts;
+    if (typeof q !== "function") {
+      pushToast(t("sysFontsUnsupported"), "warn");
+      return;
+    }
+    try {
+      const list = await q();
+      const families = Array.from(new Set<string>(list.map((f: any) => String(f.family || "")).filter(Boolean))).sort();
+      setSysFonts(families);
+      pushToast(
+        lang === "zh" ? `已读取本机 ${families.length} 款字体` : `Loaded ${families.length} local fonts`,
+        "success"
+      );
+    } catch {
+      pushToast(lang === "zh" ? "未授权访问本机字体" : "Local font permission denied", "warn");
+    }
+  };
+
+  const replaceOriginalPdfImage = async (origBox: OrigImageBox, file?: File) => {
+    let targetFile = file;
+    if (!targetFile) {
+      const files = await openFilesWithPicker("image/*", false);
+      if (!files.length) return;
+      targetFile = files[0];
+    }
+    if (!ShibaImageEdit?.readImageFileMeta) return;
+    try {
+      const meta = await ShibaImageEdit.readImageFileMeta(targetFile);
+      const id = `im_${Date.now()}`;
+      const newImg: ImageEditItem = {
+        id,
+        origId: origBox.id,
+        xObjKey: origBox.xObjKey,
+        origRect: { u: origBox.u, v: origBox.v, uw: origBox.uw, vh: origBox.vh },
+        u: origBox.u,
+        v: origBox.v,
+        uw: origBox.uw,
+        vh: origBox.vh,
+        fitMode: "cover",
+        flipX: false,
+        flipY: false,
+        dataUrl: meta.dataUrl,
+        hasAlpha: meta.hasAlpha
+      };
+      updateSlotEdits(safeIdx, { imgEdits: [...imgEdits.filter((x) => x.origId !== origBox.id), newImg] });
+      setSelectedIds([id]);
+      pushToast(lang === "zh" ? "已原位替换 PDF 原图（保留前景文字层）" : "Replaced PDF image in-place", "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Image replace failed", "error");
+    }
+  };
 
   // Ctrl + Wheel canvas zoom
   const handleWheel = (ev: React.WheelEvent) => {
@@ -336,19 +491,47 @@ export function ContentEditView() {
     dragRef.current = null;
   };
 
-  const alignSelected = (op: "left" | "center" | "right") => {
+  const alignSelected = (op: "left" | "center-h" | "right" | "top" | "center-v" | "bottom" | "dist-h" | "dist-v") => {
     if (selectedIds.length < 2) return;
     const targets = edits.filter((e) => selectedIds.includes(e.id));
     if (targets.length < 2) return;
-    const targetU =
-      op === "left"
-        ? Math.min(...targets.map((e) => e.u))
-        : op === "right"
-          ? Math.max(...targets.map((e) => e.u))
-          : targets.reduce((s, e) => s + e.u, 0) / targets.length;
-    updateSlotEdits(safeIdx, {
-      edits: edits.map((e) => (selectedIds.includes(e.id) ? { ...e, u: targetU } : e))
-    });
+
+    if (op === "dist-h" && targets.length >= 3) {
+      const sorted = [...targets].sort((a, b) => a.u - b.u);
+      const minU = sorted[0].u;
+      const maxU = sorted[sorted.length - 1].u;
+      const step = (maxU - minU) / (sorted.length - 1);
+      const mapU = new Map(sorted.map((item, idx) => [item.id, minU + idx * step]));
+      updateSlotEdits(safeIdx, { edits: edits.map((e) => (mapU.has(e.id) ? { ...e, u: mapU.get(e.id)! } : e)) });
+      return;
+    }
+    if (op === "dist-v" && targets.length >= 3) {
+      const sorted = [...targets].sort((a, b) => a.v - b.v);
+      const minV = sorted[0].v;
+      const maxV = sorted[sorted.length - 1].v;
+      const step = (maxV - minV) / (sorted.length - 1);
+      const mapV = new Map(sorted.map((item, idx) => [item.id, minV + idx * step]));
+      updateSlotEdits(safeIdx, { edits: edits.map((e) => (mapV.has(e.id) ? { ...e, v: mapV.get(e.id)! } : e)) });
+      return;
+    }
+
+    if (op === "left" || op === "center-h" || op === "right") {
+      const targetU =
+        op === "left"
+          ? Math.min(...targets.map((e) => e.u))
+          : op === "right"
+            ? Math.max(...targets.map((e) => e.u))
+            : targets.reduce((s, e) => s + e.u, 0) / targets.length;
+      updateSlotEdits(safeIdx, { edits: edits.map((e) => (selectedIds.includes(e.id) ? { ...e, u: targetU } : e)) });
+    } else {
+      const targetV =
+        op === "top"
+          ? Math.min(...targets.map((e) => e.v))
+          : op === "bottom"
+            ? Math.max(...targets.map((e) => e.v))
+            : targets.reduce((s, e) => s + e.v, 0) / targets.length;
+      updateSlotEdits(safeIdx, { edits: edits.map((e) => (selectedIds.includes(e.id) ? { ...e, v: targetV } : e)) });
+    }
   };
 
   const handleExportEdited = async () => {
@@ -409,7 +592,8 @@ export function ContentEditView() {
             const lines = ed.text.split("\n");
             const measureCv = document.createElement("canvas");
             const mCtx = measureCv.getContext("2d")!;
-            const fontCss = `${ed.italic ? "italic " : ""}${ed.bold ? "700" : "400"} ${fontPt * scale}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+            const fam = ed.fontFamily || DEFAULT_FONTS[0];
+            const fontCss = `${ed.italic ? "italic " : ""}${ed.bold ? "700" : "400"} ${fontPt * scale}px ${fam}`;
             mCtx.font = fontCss;
             let maxW = 16;
             lines.forEach((l) => {
@@ -488,15 +672,34 @@ export function ContentEditView() {
 
           {selectedIds.length >= 2 && (
             <div className="soft-pills">
-              <button type="button" className="soft-pill" title="Align Left" onClick={() => alignSelected("left")}>
+              <button type="button" className="soft-pill" title="Left" onClick={() => alignSelected("left")}>
                 <AlignStartVertical size={13} />
               </button>
-              <button type="button" className="soft-pill" title="Align Center" onClick={() => alignSelected("center")}>
+              <button type="button" className="soft-pill" title="Center H" onClick={() => alignSelected("center-h")}>
                 <AlignCenterVertical size={13} />
               </button>
-              <button type="button" className="soft-pill" title="Align Right" onClick={() => alignSelected("right")}>
+              <button type="button" className="soft-pill" title="Right" onClick={() => alignSelected("right")}>
                 <AlignEndVertical size={13} />
               </button>
+              <button type="button" className="soft-pill" title="Top" onClick={() => alignSelected("top")}>
+                <AlignStartHorizontal size={13} />
+              </button>
+              <button type="button" className="soft-pill" title="Center V" onClick={() => alignSelected("center-v")}>
+                <AlignCenterHorizontal size={13} />
+              </button>
+              <button type="button" className="soft-pill" title="Bottom" onClick={() => alignSelected("bottom")}>
+                <AlignEndHorizontal size={13} />
+              </button>
+              {selectedIds.length >= 3 && (
+                <>
+                  <button type="button" className="soft-pill" title="Distribute H" onClick={() => alignSelected("dist-h")}>
+                    <AlignHorizontalDistributeCenter size={13} />
+                  </button>
+                  <button type="button" className="soft-pill" title="Distribute V" onClick={() => alignSelected("dist-v")}>
+                    <AlignVerticalDistributeCenter size={13} />
+                  </button>
+                </>
+              )}
             </div>
           )}
 
@@ -561,6 +764,58 @@ export function ContentEditView() {
             }}
           >
             <canvas ref={canvasRef} style={{ width: "100%", height: "auto", display: "block" }} />
+
+            {/* Clickable / Drop-to-Replace Original PDF Embedded Image Hotspots */}
+            {!placingNewText &&
+              origImages.map((ob) => (
+                <div
+                  key={ob.id}
+                  title={lang === "zh" ? "点击或拖入新图片原位替换此 PDF 原图" : "Click or drop image to replace this PDF image"}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    void replaceOriginalPdfImage(ob);
+                  }}
+                  onDragOver={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    ev.currentTarget.style.borderColor = "#16a34a";
+                    ev.currentTarget.style.background = "rgba(22,163,74,0.14)";
+                  }}
+                  onDragLeave={(ev) => {
+                    ev.currentTarget.style.borderColor = "transparent";
+                    ev.currentTarget.style.background = "transparent";
+                  }}
+                  onDrop={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    ev.currentTarget.style.borderColor = "transparent";
+                    ev.currentTarget.style.background = "transparent";
+                    const f = ev.dataTransfer?.files?.[0];
+                    if (f && ShibaImageEdit?.isImageFile?.(f)) {
+                      void replaceOriginalPdfImage(ob, f);
+                    }
+                  }}
+                  style={{
+                    position: "absolute",
+                    left: `${ob.u * 100}%`,
+                    top: `${ob.v * 100}%`,
+                    width: `${ob.uw * 100}%`,
+                    height: `${ob.vh * 100}%`,
+                    cursor: "pointer",
+                    border: "1.5px dashed transparent",
+                    borderRadius: 4,
+                    transition: "background 120ms, border-color 120ms"
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.borderColor = "rgba(22,163,74,0.7)";
+                    e.currentTarget.style.background = "rgba(22,163,74,0.08)";
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.borderColor = "transparent";
+                    e.currentTarget.style.background = "transparent";
+                  }}
+                />
+              ))}
 
             {/* Clickable Original PDF Text Spans Overlay for Zero-Shift In-Place Editing */}
             {!placingNewText &&
@@ -709,6 +964,29 @@ export function ContentEditView() {
                 onChange={(e) => patchSelectedText({ text: e.target.value })}
                 style={{ width: "100%", borderRadius: 6, padding: 6, fontSize: 13 }}
               />
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <select
+                  value={selectedText.fontFamily || DEFAULT_FONTS[0]}
+                  onChange={(e) => patchSelectedText({ fontFamily: e.target.value })}
+                  style={{ flex: 1, height: 28, borderRadius: 6, fontSize: 11, minWidth: 0 }}
+                >
+                  <option value={DEFAULT_FONTS[0]}>{lang === "zh" ? "默认无衬线" : "System Sans"}</option>
+                  <option value={DEFAULT_FONTS[1]}>{lang === "zh" ? "微软雅黑 / 苹方" : "YaHei / PingFang"}</option>
+                  <option value={DEFAULT_FONTS[2]}>{lang === "zh" ? "宋体 / Serif" : "Songti / Serif"}</option>
+                  <option value={DEFAULT_FONTS[3]}>{lang === "zh" ? "黑体 / Heiti" : "Heiti"}</option>
+                  <option value={DEFAULT_FONTS[4]}>{lang === "zh" ? "楷体 / KaiTi" : "KaiTi"}</option>
+                  <option value={DEFAULT_FONTS[5]}>Georgia / Times</option>
+                  <option value={DEFAULT_FONTS[6]}>Courier Mono</option>
+                  {sysFonts.map((f) => (
+                    <option key={f} value={`"${f}", sans-serif`}>
+                      {f}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className="ghost-btn" style={{ height: 28, fontSize: 11, padding: "0 8px" }} onClick={handleLoadSystemFonts}>
+                  {lang === "zh" ? "本机字体" : "Fonts"}
+                </button>
+              </div>
               <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <input
                   type="number"

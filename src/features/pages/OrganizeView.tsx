@@ -315,12 +315,57 @@ export function OrganizeView() {
 
   const [dragIdx, setDragIdx] = useState<number>(-1);
   const [overIdx, setOverIdx] = useState<number>(-1);
+  const [loupe, setLoupe] = useState<{ idx: number; left: number; top: number; label: string } | null>(null);
+  const loupeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const getSlotPreviewCanvas = useWorkspaceStore((s) => s.getSlotPreviewCanvas);
+
+  const hideLoupe = () => {
+    if (loupeTimerRef.current) clearTimeout(loupeTimerRef.current);
+    loupeTimerRef.current = null;
+    setLoupe(null);
+  };
+
+  const scheduleLoupe = (idx: number, rect: DOMRect, label: string) => {
+    if (window.innerWidth <= 900 || dragIdx !== -1) return;
+    if (loupeTimerRef.current) clearTimeout(loupeTimerRef.current);
+    loupeTimerRef.current = setTimeout(() => {
+      const popW = 340;
+      const popH = 440;
+      let left = rect.right + 14;
+      if (left + popW > window.innerWidth - 16) left = Math.max(12, rect.left - popW - 14);
+      const top = Math.max(14, Math.min(window.innerHeight - popH - 14, rect.top - 10));
+      setLoupe({ idx, left: Math.round(left), top: Math.round(top), label });
+    }, 220);
+  };
+
+  useEffect(() => {
+    if (!loupe) return;
+    let cancelled = false;
+    void (async () => {
+      const src = await getSlotPreviewCanvas(loupe.idx);
+      if (cancelled || !src || !loupeCanvasRef.current) return;
+      const cv = loupeCanvasRef.current;
+      const sc = Math.min(320 / Math.max(1, src.width), 400 / Math.max(1, src.height), 1);
+      cv.width = Math.max(1, Math.round(src.width * sc));
+      cv.height = Math.max(1, Math.round(src.height * sc));
+      cv.getContext("2d")?.drawImage(src, 0, 0, cv.width, cv.height);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loupe, getSlotPreviewCanvas]);
 
   const cardWidth = Math.round(168 * orgGridScale);
 
   return (
     <div style={{ flex: 1, display: "flex", minHeight: 0, overflow: "hidden" }}>
-      <div className="stage-viewport align-top" style={{ flex: 1, overflow: "auto", padding: 20 }}>
+      <div
+        className="stage-viewport align-top"
+        onScroll={hideLoupe}
+        onWheel={hideLoupe}
+        style={{ flex: 1, overflow: "auto", padding: 20 }}
+      >
         <div
           className="sequence-grid"
           style={{
@@ -337,7 +382,10 @@ export function OrganizeView() {
               <div
                 key={slot.uid}
                 draggable
+                onMouseEnter={(ev) => scheduleLoupe(idx, ev.currentTarget.getBoundingClientRect(), `P${idx + 1} · ${doc?.name || ""}`)}
+                onMouseLeave={hideLoupe}
                 onDragStart={(ev) => {
+                  hideLoupe();
                   setDragIdx(idx);
                   ev.dataTransfer.effectAllowed = "move";
                 }}
@@ -469,6 +517,32 @@ export function OrganizeView() {
       </div>
 
       {orgPreviewOpen && <RightPreviewPane />}
+
+      {loupe && (
+        <div
+          id="hoverLoupePopover"
+          style={{
+            position: "fixed",
+            left: loupe.left,
+            top: loupe.top,
+            zIndex: 9200,
+            padding: 10,
+            borderRadius: 12,
+            background: "var(--surface)",
+            border: "1px solid var(--border)",
+            boxShadow: "0 16px 42px rgba(0,0,0,0.26)",
+            pointerEvents: "none",
+            display: "flex",
+            flexDirection: "column",
+            gap: 6
+          }}
+        >
+          <canvas ref={loupeCanvasRef} style={{ display: "block", borderRadius: 6, background: "#fff" }} />
+          <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.8, maxWidth: 310, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {loupe.label}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

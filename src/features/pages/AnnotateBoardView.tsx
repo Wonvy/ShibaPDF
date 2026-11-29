@@ -31,6 +31,7 @@ export function AnnotateBoardView() {
   const [strokeW, setStrokeW] = useState(3.5);
   const [annotations, setAnnotations] = useState<any[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editingNote, setEditingNote] = useState<{ id?: string; x: number; y: number; text: string } | null>(null);
   const [scale, setScale] = useState(0.75);
   const [pan, setPan] = useState({ x: 36, y: 28 });
   const [exporting, setExporting] = useState(false);
@@ -118,19 +119,7 @@ export function AnnotateBoardView() {
     }
 
     if (tool === "note") {
-      const noteText = window.prompt(lang === "zh" ? "输入页边批注文字：" : "Enter margin callout note:", "");
-      if (noteText && noteText.trim()) {
-        const newNote = {
-          id: `a_${Date.now()}`,
-          type: "note",
-          x: pt.x,
-          y: pt.y,
-          text: noteText.trim(),
-          color
-        };
-        setAnnotations((prev) => [...prev, newNote]);
-        setSelectedId(newNote.id);
-      }
+      setEditingNote({ x: pt.x, y: pt.y, text: "" });
       return;
     }
 
@@ -201,6 +190,33 @@ export function AnnotateBoardView() {
       if (cur.w < 4 && cur.h < 4) return;
     }
     setAnnotations((prev) => [...prev, cur]);
+  };
+
+  const commitEditingNote = () => {
+    if (!editingNote) return;
+    const text = editingNote.text.trim();
+    if (text) {
+      if (editingNote.id) {
+        setAnnotations((prev) => prev.map((a) => (a.id === editingNote.id ? { ...a, text } : a)));
+      } else {
+        const newNote = { id: `a_${Date.now()}`, type: "note", x: editingNote.x, y: editingNote.y, text, color };
+        setAnnotations((prev) => [...prev, newNote]);
+        setSelectedId(newNote.id);
+      }
+    }
+    setEditingNote(null);
+  };
+
+  const handleCanvasDoubleClick = (ev: React.MouseEvent<HTMLCanvasElement>) => {
+    const cv = canvasRef.current;
+    if (!cv) return;
+    const rect = cv.getBoundingClientRect();
+    const x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * cv.width;
+    const y = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * cv.height;
+    const hit = ShibaAnnotate.hitTestShapes(annotations, x, y);
+    if (hit && hit.type === "note") {
+      setEditingNote({ id: hit.id, x: hit.x, y: hit.y, text: hit.text || "" });
+    }
   };
 
   const stem = (sourceDocs.get(docOrder[0])?.name || "ShibaPDF").replace(/\.pdf$/i, "");
@@ -328,7 +344,8 @@ export function AnnotateBoardView() {
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
             transformOrigin: "0 0",
-            display: "inline-block"
+            display: "inline-block",
+            position: "relative"
           }}
         >
           <canvas
@@ -337,6 +354,7 @@ export function AnnotateBoardView() {
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
+            onDoubleClick={handleCanvasDoubleClick}
             style={{
               display: "block",
               borderRadius: 8,
@@ -345,6 +363,48 @@ export function AnnotateBoardView() {
               boxShadow: "0 12px 36px rgba(0,0,0,0.2)"
             }}
           />
+
+          {editingNote && (
+            <div
+              style={{
+                position: "absolute",
+                left: editingNote.x,
+                top: editingNote.y,
+                zIndex: 20,
+                background: "var(--surface)",
+                border: `2px solid ${color}`,
+                borderRadius: 10,
+                padding: 8,
+                boxShadow: "0 12px 28px rgba(0,0,0,0.24)",
+                minWidth: 220,
+                display: "flex",
+                flexDirection: "column",
+                gap: 6
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <textarea
+                autoFocus
+                rows={3}
+                value={editingNote.text}
+                placeholder={lang === "zh" ? "输入页边批注（Ctrl+Enter 确认）" : "Enter note (Ctrl+Enter to save)"}
+                onChange={(e) => setEditingNote((n) => (n ? { ...n, text: e.target.value } : null))}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setEditingNote(null);
+                  else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) commitEditingNote();
+                }}
+                style={{ width: "100%", borderRadius: 6, padding: 6, fontSize: 13 }}
+              />
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                <button type="button" className="ghost-btn" style={{ height: 24, fontSize: 11 }} onClick={() => setEditingNote(null)}>
+                  {lang === "zh" ? "取消" : "Cancel"}
+                </button>
+                <button type="button" className="primary-btn" style={{ height: 24, fontSize: 11 }} onClick={commitEditingNote}>
+                  {lang === "zh" ? "确定" : "Save"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

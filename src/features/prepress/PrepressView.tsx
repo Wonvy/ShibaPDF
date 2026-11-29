@@ -138,6 +138,7 @@ export function PrepressView() {
   const [onlyLandscape, setOnlyLandscape] = useState<boolean>(true);
   const [moveFirstToLast, setMoveFirstToLast] = useState<boolean>(true);
   const [splitK100, setSplitK100] = useState<boolean>(true);
+  const [splitTab, setSplitTab] = useState<"spread" | "sequence">("spread");
   const [splitPreviewIdx, setSplitPreviewIdx] = useState<number>(0);
   const splitCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -510,6 +511,25 @@ export function PrepressView() {
   }
 
   if (prepressSub === "split") {
+    const seqItems: { slotIdx: number; half: "full" | "left" | "right"; label: string }[] = [];
+    pages.forEach((slot, i) => {
+      const sz = getSlotSizePt(slot);
+      const isLandscape = sz.wPt > sz.hPt * 1.15;
+      if (onlyLandscape && !isLandscape) {
+        seqItems.push({ slotIdx: i, half: "full", label: `S${i + 1}` });
+      } else if (readingDir === "rtl") {
+        seqItems.push({ slotIdx: i, half: "right", label: `S${i + 1}-R` });
+        seqItems.push({ slotIdx: i, half: "left", label: `S${i + 1}-L` });
+      } else {
+        seqItems.push({ slotIdx: i, half: "left", label: `S${i + 1}-L` });
+        seqItems.push({ slotIdx: i, half: "right", label: `S${i + 1}-R` });
+      }
+    });
+    if (moveFirstToLast && seqItems.length > 2) {
+      const first = seqItems.shift()!;
+      seqItems.push(first);
+    }
+
     return (
       <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
         <header className="top-action-strip">
@@ -518,6 +538,15 @@ export function PrepressView() {
               <Scissors size={15} />
               <span>{t("navSubSplit")}</span>
             </span>
+
+            <div className="soft-pills">
+              <button type="button" className={`soft-pill${splitTab === "spread" ? " active" : ""}`} onClick={() => setSplitTab("spread")}>
+                {lang === "zh" ? "跨页裁切预览" : "Spread Guide"}
+              </button>
+              <button type="button" className={`soft-pill${splitTab === "sequence" ? " active" : ""}`} onClick={() => setSplitTab("sequence")}>
+                {lang === "zh" ? `拆后单页顺序 (${seqItems.length}P)` : `Result Sequence (${seqItems.length}P)`}
+              </button>
+            </div>
 
             {(["top", "bottom", "left", "right"] as const).map((side) => (
               <label key={side} style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 12 }}>
@@ -576,29 +605,72 @@ export function PrepressView() {
           className="stage-viewport"
           style={{ flex: 1, overflow: "auto", padding: 24, display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-            <button type="button" className="ghost-btn" disabled={splitPreviewIdx <= 0} onClick={() => setSplitPreviewIdx((i) => Math.max(0, i - 1))}>
-              ←
-            </button>
-            <span>
-              P{Math.min(splitPreviewIdx + 1, pages.length)} / {pages.length}
-            </span>
-            <button type="button" className="ghost-btn" disabled={splitPreviewIdx >= pages.length - 1} onClick={() => setSplitPreviewIdx((i) => Math.min(pages.length - 1, i + 1))}>
-              →
-            </button>
-          </div>
-          <canvas
-            ref={splitCanvasRef}
-            style={{
-              maxWidth: "100%",
-              maxHeight: "75vh",
-              width: "auto",
-              height: "auto",
-              borderRadius: 6,
-              boxShadow: "0 10px 30px rgba(0,0,0,0.16)",
-              background: "#fff"
-            }}
-          />
+          {splitTab === "spread" ? (
+            <>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                <button type="button" className="ghost-btn" disabled={splitPreviewIdx <= 0} onClick={() => setSplitPreviewIdx((i) => Math.max(0, i - 1))}>
+                  ←
+                </button>
+                <span>
+                  P{Math.min(splitPreviewIdx + 1, pages.length)} / {pages.length}
+                </span>
+                <button type="button" className="ghost-btn" disabled={splitPreviewIdx >= pages.length - 1} onClick={() => setSplitPreviewIdx((i) => Math.min(pages.length - 1, i + 1))}>
+                  →
+                </button>
+              </div>
+              <canvas
+                ref={splitCanvasRef}
+                style={{
+                  maxWidth: "100%",
+                  maxHeight: "75vh",
+                  width: "auto",
+                  height: "auto",
+                  borderRadius: 6,
+                  boxShadow: "0 10px 30px rgba(0,0,0,0.16)",
+                  background: "#fff"
+                }}
+              />
+            </>
+          ) : (
+            <div style={{ width: "100%", display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 14 }}>
+              {seqItems.map((it, outIdx) => (
+                <div
+                  key={`${it.slotIdx}_${it.half}_${outIdx}`}
+                  onClick={() => { setSplitPreviewIdx(it.slotIdx); setSplitTab("spread"); }}
+                  style={{
+                    padding: 12,
+                    borderRadius: 10,
+                    border: "1px solid var(--border)",
+                    background: "var(--surface)",
+                    cursor: "pointer",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    gap: 6
+                  }}
+                >
+                  <div
+                    style={{
+                      width: "100%",
+                      aspectRatio: "1 / 1.414",
+                      borderRadius: 4,
+                      background: "var(--bg)",
+                      display: "grid",
+                      placeItems: "center",
+                      fontSize: 18,
+                      fontWeight: 700,
+                      opacity: 0.78
+                    }}
+                  >
+                    P{outIdx + 1}
+                  </div>
+                  <div style={{ fontSize: 11, opacity: 0.72 }}>
+                    {it.label} {outIdx === 0 ? (lang === "zh" ? "· 封面" : "· Cover") : outIdx === seqItems.length - 1 && moveFirstToLast ? (lang === "zh" ? "· 封底" : "· Back") : ""}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     );
