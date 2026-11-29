@@ -13,6 +13,7 @@ import { PrepressView } from "@/features/prepress/PrepressView";
 import { Flipbook3DModal } from "@/features/prepress/Flipbook3DModal";
 import { PreflightView } from "@/features/preflight/PreflightView";
 import { ConvertView } from "@/features/convert/ConvertView";
+import { MergeView } from "@/features/merge/MergeView";
 
 function EmptyDropState() {
   const { t, lang, setRightStatus } = useUiStore();
@@ -109,6 +110,7 @@ export function App() {
   const isOrganize = pillar === "pages" && pagesSub === "organize";
 
   const renderContent = () => {
+    if (pillar === "merge") return <MergeView />;
     if (!hasPages) return <EmptyDropState />;
     if (pillar === "pages") {
       if (pagesSub === "text") return <ContentEditView />;

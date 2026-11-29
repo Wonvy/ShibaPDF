@@ -4377,3 +4377,396 @@ svg.lucide {
   font-size: 13.5px;
   border-radius: 11px;
 }
+
+/* ============================================================================
+   Smart Bleed Studio
+   ============================================================================ */
+
+.bleed-guide-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.bleed-guide-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+.bleed-guide-pill.active {
+  background: var(--bg-active);
+  color: var(--text-1);
+  border-color: var(--text-3);
+}
+
+.bleed-guide-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.bleed-stats-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--bg-active);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.bleed-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bleed-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  padding: 0;
+}
+
+.bleed-swatch.active {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.bleed-4side-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.bleed-4side-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.bleed-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-1);
+  cursor: pointer;
+  user-select: none;
+}
+
+.bleed-check-row input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+
+/* ============================================================================
+   Standalone Merge PDF Studio
+   ============================================================================ */
+
+.merge-studio-wrap {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 20px 16px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.merge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.merge-item-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-rail);
+  border: 1px solid transparent;
+  transition: background-color 0.14s ease, opacity 0.14s ease, border-color 0.14s ease;
+}
+
+.merge-item-card:hover {
+  background: var(--bg-surface);
+}
+
+.merge-item-card.dragging {
+  opacity: 0.45;
+}
+
+.merge-item-card.has-error {
+  border-color: var(--err);
+}
+
+.merge-item-card.drop-before::before,
+.merge-item-card.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.merge-item-card.drop-before::before {
+  top: -5px;
+}
+
+.merge-item-card.drop-after::after {
+  bottom: -5px;
+}
+
+.merge-item-order {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-3);
+  cursor: grab;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.merge-order-num {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  min-width: 20px;
+  color: var(--text-2);
+}
+
+.merge-thumb {
+  width: 44px;
+  height: 58px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  flex-shrink: 0;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.merge-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  transition: transform 0.16s ease;
+}
+
+.merge-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.merge-item-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.merge-item-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.merge-item-meta {
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.merge-range-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.merge-range-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.merge-range-input {
+  width: 148px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.merge-range-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.merge-range-input.invalid {
+  border-color: var(--err);
+  color: var(--err);
+}
+
+.merge-range-badge {
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.merge-range-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--err);
+}
+
+.merge-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.merge-add-strip {
+  width: 100%;
+  height: 42px;
+  border-radius: 11px;
+  border: 1.5px dashed var(--border-strong);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.merge-add-strip:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-1);
+  border-color: var(--text-3);
+}
+
+.merge-add-strip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.merge-options-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.merge-filename-input {
+  width: 240px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: 12.5px;
+}
+
+.merge-filename-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.merge-actions-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.merge-secondary-btn {
+  height: 44px;
+  width: 100%;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 11px;
+  background: var(--bg-rail);
+  color: var(--text-1);
+}
+
+.merge-secondary-btn:hover:not(:disabled) {
+  background: var(--bg-active);
+}
+
+@media (max-width: 720px) {
+  .merge-item-card {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .merge-item-actions {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 4px;
+    border-top: 1px solid var(--divider-whisper);
+  }
+
+  .merge-actions-row {
+    grid-template-columns: 1fr;
+  }
+
+  .merge-filename-input {
+    width: 100%;
+  }
+}

@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import { Menu, Upload } from "lucide-react";
 import { useUiStore } from "@/store/useUiStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { useMergeStore } from "@/store/useMergeStore";
 import { openFilesWithPicker } from "@/platform/files";
 import { LeftRail } from "./LeftRail";
 
@@ -14,6 +15,7 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
   const {
     railWidth,
     rightWidth,
+    pillar,
     mobileRailOpen,
     rightStatus,
     setRailWidth,
@@ -21,6 +23,7 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
     lang
   } = useUiStore();
   const { loadPdfFiles, busy, busyLabel } = useWorkspaceStore();
+  const addMergeFiles = useMergeStore((s) => s.addFiles);
 
   const [draggingFile, setDraggingFile] = useState(false);
   const dragDepthRef = useRef(0);
@@ -65,12 +68,22 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
     ev.preventDefault();
     dragDepthRef.current = 0;
     setDraggingFile(false);
-    await loadPdfFiles(Array.from(ev.dataTransfer.files));
+    const files = Array.from(ev.dataTransfer.files);
+    if (pillar === "merge") {
+      await addMergeFiles(files);
+    } else {
+      await loadPdfFiles(files);
+    }
   };
 
   const handleMobileOpen = async () => {
     const files = await openFilesWithPicker(".pdf,application/pdf", true);
-    if (files.length) await loadPdfFiles(files);
+    if (!files.length) return;
+    if (pillar === "merge") {
+      await addMergeFiles(files);
+    } else {
+      await loadPdfFiles(files);
+    }
   };
 
   return (
@@ -188,7 +201,13 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
               fontWeight: 600
             }}
           >
-            {lang === "zh" ? "松开鼠标以打开或合并 PDF" : "Drop PDF files to open or merge"}
+            {pillar === "merge"
+              ? lang === "zh"
+                ? "松开鼠标以添加到合并列表"
+                : "Drop PDF files to add to merge list"
+              : lang === "zh"
+                ? "松开鼠标以打开 PDF"
+                : "Drop PDF files to open"}
           </div>
         </div>
       )}

@@ -139,16 +139,36 @@ window.ShibaImpose = (function () {
           hPt: netVh * sz.hPt
         });
       } else {
-        units.push({
-          slotIdx: sIdx,
-          side: "full",
-          u: 0,
-          v: 0,
-          uw: 1,
-          vh: 1,
-          wPt: sz.wPt,
-          hPt: sz.hPt
-        });
+        const ins = sz.trimInsetPt;
+        const hasTrimInset = ins && (ins.left > 0.5 || ins.right > 0.5 || ins.top > 0.5 || ins.bottom > 0.5);
+        if (hasTrimInset) {
+          const trimW = Math.max(10, sz.wPt - ins.left - ins.right);
+          const trimH = Math.max(10, sz.hPt - ins.top - ins.bottom);
+          units.push({
+            slotIdx: sIdx,
+            side: "full",
+            u: ins.left / Math.max(1, sz.wPt),
+            v: ins.top / Math.max(1, sz.hPt),
+            uw: trimW / Math.max(1, sz.wPt),
+            vh: trimH / Math.max(1, sz.hPt),
+            wPt: trimW,
+            hPt: trimH,
+            srcWPt: sz.wPt,
+            srcHPt: sz.hPt,
+            trimInsetPt: ins
+          });
+        } else {
+          units.push({
+            slotIdx: sIdx,
+            side: "full",
+            u: 0,
+            v: 0,
+            uw: 1,
+            vh: 1,
+            wPt: sz.wPt,
+            hPt: sz.hPt
+          });
+        }
       }
     });
 
@@ -204,7 +224,19 @@ window.ShibaImpose = (function () {
     const firstUnit = logicalUnits[0];
     const cellW = firstUnit.wPt;
     const cellH = firstUnit.hPt;
-    const marginPt = opts.cropMarks ? 10 * MM_TO_PT : 0;
+    let maxAvailBleedPt = 0;
+    logicalUnits.forEach((u) => {
+      if (u.trimInsetPt) {
+        maxAvailBleedPt = Math.max(
+          maxAvailBleedPt,
+          u.trimInsetPt.left || 0,
+          u.trimInsetPt.right || 0,
+          u.trimInsetPt.top || 0,
+          u.trimInsetPt.bottom || 0
+        );
+      }
+    });
+    const marginPt = opts.cropMarks ? Math.max(10 * MM_TO_PT, maxAvailBleedPt + 8 * MM_TO_PT) : 0;
 
     let gutterMm = 0;
     if (mode === "nup" || mode === "steprepeat") {
@@ -348,6 +380,10 @@ window.ShibaImpose = (function () {
     for (let base = 0; base < orderedEntries.length; base += perSheet) {
       const placements = [];
       const pageLabels = [];
+      let sheetMaxOuterBleedPt = 0;
+      const scaleX = drawCellW / Math.max(1, cellW);
+      const scaleY = drawCellH / Math.max(1, cellH);
+
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const uIdx = orderedEntries[base + r * cols + c];
@@ -355,6 +391,30 @@ window.ShibaImpose = (function () {
           const x = startX + c * (drawCellW + drawGutter);
           const yTop = startYTop + r * (drawCellH + drawGutter);
           const yBottom = sheetHPt - yTop - drawCellH;
+
+          let bleedExt = null;
+          if (unit && unit.trimInsetPt) {
+            const ins = unit.trimInsetPt;
+            const availL = (ins.left || 0) * scaleX;
+            const availR = (ins.right || 0) * scaleX;
+            const availT = (ins.top || 0) * scaleY;
+            const availB = (ins.bottom || 0) * scaleY;
+            const isSpineMode = mode === "booklet" || mode === "spread2up" || mode === "fold";
+
+            const extL = c === 0 ? availL : (isSpineMode ? 0 : Math.min(availL, drawGutter / 2));
+            const extR = c === cols - 1 ? availR : (isSpineMode ? 0 : Math.min(availR, drawGutter / 2));
+            const extT = r === 0 ? availT : Math.min(availT, drawGutter / 2);
+            const extB = r === rows - 1 ? availB : Math.min(availB, drawGutter / 2);
+
+            if (extL > 0.1 || extR > 0.1 || extT > 0.1 || extB > 0.1) {
+              bleedExt = { left: extL, right: extR, top: extT, bottom: extB };
+              if (c === 0) sheetMaxOuterBleedPt = Math.max(sheetMaxOuterBleedPt, extL);
+              if (c === cols - 1) sheetMaxOuterBleedPt = Math.max(sheetMaxOuterBleedPt, extR);
+              if (r === 0) sheetMaxOuterBleedPt = Math.max(sheetMaxOuterBleedPt, extT);
+              if (r === rows - 1) sheetMaxOuterBleedPt = Math.max(sheetMaxOuterBleedPt, extB);
+            }
+          }
+
           placements.push({
             unitIdx: uIdx,
             unit,
@@ -366,7 +426,8 @@ window.ShibaImpose = (function () {
             yTopPt: yTop,
             yBottomPt: yBottom,
             wPt: drawCellW,
-            hPt: drawCellH
+            hPt: drawCellH,
+            bleedExt
           });
           pageLabels.push(unit ? `P${unit.logicalPageNum}` : "—");
         }
@@ -395,6 +456,7 @@ window.ShibaImpose = (function () {
         drawCellW,
         drawCellH,
         drawGutter,
+        maxOuterBleedPt: sheetMaxOuterBleedPt,
         placements
       });
     }
@@ -419,7 +481,7 @@ window.ShibaImpose = (function () {
 
   function getCropMarkSegments(sheet) {
     const segs = [];
-    const off = 2.5 * MM_TO_PT;
+    const off = Math.max(2.5 * MM_TO_PT, (sheet.maxOuterBleedPt || 0) + 1.2 * MM_TO_PT);
     const len = 5.5 * MM_TO_PT;
 
     const xTicks = new Set();
@@ -493,12 +555,27 @@ window.ShibaImpose = (function () {
         ctx.textBaseline = "middle";
         ctx.fillText(blankLabel || "Blank", dx + dw / 2, dy + dh / 2);
       } else {
-        const reqDevPxW = Math.max(240, Math.round(dw * dpr));
-        const bmp = await renderUnitHiResFn(pl.unit, reqDevPxW);
+        const ext = pl.bleedExt;
+        const unitForDraw = ext
+          ? {
+              ...pl.unit,
+              u: pl.unit.u - (ext.left / Math.max(1, pl.wPt)) * pl.unit.uw,
+              v: pl.unit.v - (ext.top / Math.max(1, pl.hPt)) * pl.unit.vh,
+              uw: pl.unit.uw + ((ext.left + ext.right) / Math.max(1, pl.wPt)) * pl.unit.uw,
+              vh: pl.unit.vh + ((ext.top + ext.bottom) / Math.max(1, pl.hPt)) * pl.unit.vh
+            }
+          : pl.unit;
+        const drawX = ext ? dx - ext.left * scale : dx;
+        const drawY = ext ? dy - ext.top * scale : dy;
+        const drawW = ext ? dw + (ext.left + ext.right) * scale : dw;
+        const drawH = ext ? dh + (ext.top + ext.bottom) * scale : dh;
+
+        const reqDevPxW = Math.max(240, Math.round(drawW * dpr));
+        const bmp = await renderUnitHiResFn(unitForDraw, reqDevPxW);
         if (bmp) {
-          ctx.drawImage(bmp, dx, dy, dw, dh);
+          ctx.drawImage(bmp, drawX, drawY, drawW, drawH);
         }
-        ctx.strokeStyle = "rgba(0,0,0,0.09)";
+        ctx.strokeStyle = ext ? "rgba(220,38,38,0.45)" : "rgba(0,0,0,0.09)";
         ctx.lineWidth = 0.75;
         ctx.strokeRect(dx, dy, dw, dh);
 
@@ -550,27 +627,44 @@ window.ShibaImpose = (function () {
     const pagesToEmbed = [];
     const clipBoxes = [];
     const rotAngles = [];
-    const validUnitMap = new Map();
+    const embedCache = new Map();
 
-    plan.logicalUnits.forEach((unit, uIdx) => {
-      const srcPage = srcPages[unit.slotIdx];
-      if (!srcPage || !srcPage.node.Contents()) return;
-      const crop = srcPage.getCropBox();
-      const rot = ((srcPage.getRotation().angle || 0) % 360 + 360) % 360;
-      const r = normVisualToPdfRectFn
-        ? normVisualToPdfRectFn(crop, rot, { u: unit.u, v: unit.v, uw: unit.uw, vh: unit.vh })
-        : {
-            x: crop.x + unit.u * crop.width,
-            y: crop.y + (1 - unit.v - unit.vh) * crop.height,
-            w: unit.uw * crop.width,
-            h: unit.vh * crop.height
-          };
+    for (const sheet of plan.sheets) {
+      for (const pl of sheet.placements) {
+        if (pl.unitIdx === null || pl.unitIdx === undefined || !pl.unit) continue;
+        const unit = pl.unit;
+        const ext = pl.bleedExt;
+        const uDeltaL = ext ? (ext.left / Math.max(1, pl.wPt)) * unit.uw : 0;
+        const uDeltaR = ext ? (ext.right / Math.max(1, pl.wPt)) * unit.uw : 0;
+        const vDeltaT = ext ? (ext.top / Math.max(1, pl.hPt)) * unit.vh : 0;
+        const vDeltaB = ext ? (ext.bottom / Math.max(1, pl.hPt)) * unit.vh : 0;
 
-      validUnitMap.set(uIdx, pagesToEmbed.length);
-      pagesToEmbed.push(srcPage);
-      clipBoxes.push({ left: r.x, bottom: r.y, right: r.x + r.w, top: r.y + r.h });
-      rotAngles.push(rot);
-    });
+        const effU = unit.u - uDeltaL;
+        const effV = unit.v - vDeltaT;
+        const effUw = unit.uw + uDeltaL + uDeltaR;
+        const effVh = unit.vh + vDeltaT + vDeltaB;
+        const cacheKey = `${pl.unitIdx}_${effU.toFixed(4)}_${effV.toFixed(4)}_${effUw.toFixed(4)}_${effVh.toFixed(4)}`;
+        if (embedCache.has(cacheKey)) continue;
+
+        const srcPage = srcPages[unit.slotIdx];
+        if (!srcPage || !srcPage.node.Contents()) continue;
+        const crop = srcPage.getCropBox();
+        const rot = ((srcPage.getRotation().angle || 0) % 360 + 360) % 360;
+        const r = normVisualToPdfRectFn
+          ? normVisualToPdfRectFn(crop, rot, { u: effU, v: effV, uw: effUw, vh: effVh })
+          : {
+              x: crop.x + effU * crop.width,
+              y: crop.y + (1 - effV - effVh) * crop.height,
+              w: effUw * crop.width,
+              h: effVh * crop.height
+            };
+
+        embedCache.set(cacheKey, pagesToEmbed.length);
+        pagesToEmbed.push(srcPage);
+        clipBoxes.push({ left: r.x, bottom: r.y, right: r.x + r.w, top: r.y + r.h });
+        rotAngles.push(rot);
+      }
+    }
 
     const embeddedPages = pagesToEmbed.length
       ? await outDoc.embedPages(pagesToEmbed, clipBoxes)
@@ -580,42 +674,60 @@ window.ShibaImpose = (function () {
       const outPage = outDoc.addPage([sheet.wPt, sheet.hPt]);
 
       for (const pl of sheet.placements) {
-        if (pl.unitIdx === null || pl.unitIdx === undefined) continue;
-        const embIdx = validUnitMap.get(pl.unitIdx);
+        if (pl.unitIdx === null || pl.unitIdx === undefined || !pl.unit) continue;
+        const unit = pl.unit;
+        const ext = pl.bleedExt;
+        const uDeltaL = ext ? (ext.left / Math.max(1, pl.wPt)) * unit.uw : 0;
+        const uDeltaR = ext ? (ext.right / Math.max(1, pl.wPt)) * unit.uw : 0;
+        const vDeltaT = ext ? (ext.top / Math.max(1, pl.hPt)) * unit.vh : 0;
+        const vDeltaB = ext ? (ext.bottom / Math.max(1, pl.hPt)) * unit.vh : 0;
+
+        const effU = unit.u - uDeltaL;
+        const effV = unit.v - vDeltaT;
+        const effUw = unit.uw + uDeltaL + uDeltaR;
+        const effVh = unit.vh + vDeltaT + vDeltaB;
+        const cacheKey = `${pl.unitIdx}_${effU.toFixed(4)}_${effV.toFixed(4)}_${effUw.toFixed(4)}_${effVh.toFixed(4)}`;
+
+        const embIdx = embedCache.get(cacheKey);
         if (embIdx === undefined) continue;
         const emb = embeddedPages[embIdx];
         const rot = rotAngles[embIdx] || 0;
 
+        const drawX = ext ? pl.xPt - ext.left : pl.xPt;
+        const drawYBottom = ext ? pl.yBottomPt - ext.bottom : pl.yBottomPt;
+        const drawW = ext ? pl.wPt + ext.left + ext.right : pl.wPt;
+        const drawH = ext ? pl.hPt + ext.top + ext.bottom : pl.hPt;
+
         if (rot === 90) {
           outPage.drawPage(emb, {
-            x: pl.xPt,
-            y: pl.yBottomPt + pl.hPt,
-            width: pl.hPt,
-            height: pl.wPt,
+            x: drawX,
+            y: drawYBottom + drawH,
+            width: drawH,
+            height: drawW,
             rotate: PDFLib.degrees(-90)
           });
         } else if (rot === 180) {
           outPage.drawPage(emb, {
-            x: pl.xPt + pl.wPt,
-            y: pl.yBottomPt + pl.hPt,
-            width: pl.wPt,
-            height: pl.hPt,
+            x: drawX + drawW,
+            y: drawYBottom + drawH,
+            width: drawW,
+            height: drawH,
             rotate: PDFLib.degrees(180)
           });
         } else if (rot === 270) {
           outPage.drawPage(emb, {
-            x: pl.xPt + pl.wPt,
-            y: pl.yBottomPt,
-            width: pl.hPt,
-            height: pl.wPt,
+            x: drawX + drawW,
+            y: drawYBottom,
+            width: drawH,
+            height: drawW,
             rotate: PDFLib.degrees(90)
           });
         } else {
           outPage.drawPage(emb, {
-            x: pl.xPt,
-            y: pl.yBottomPt,
-            width: pl.wPt,
-            height: pl.hPt
+            x: drawX,
+            y: drawYBottom,
+            width: drawW,
+            height: drawH
           });
         }
       }
@@ -641,6 +753,7 @@ window.ShibaImpose = (function () {
     buildLogicalUnits,
     getBindingMethodSvgs,
     computeImpositionPlan,
+    getCropMarkSegments,
     renderImposedSheetPreview,
     exportImposedPdfBytes
   };

@@ -4,9 +4,9 @@ import { translate } from "@/core/engines";
 
 export type Lang = "zh" | "en";
 export type Theme = "dark" | "light" | "paper";
-export type Pillar = "pages" | "prepress" | "preflight" | "convert";
+export type Pillar = "pages" | "merge" | "prepress" | "preflight" | "convert";
 export type PagesSub = "organize" | "text" | "annotate";
-export type PrepressSub = "impose" | "split" | "k100";
+export type PrepressSub = "impose" | "split" | "bleed" | "k100";
 export type ConvertSub = "compress" | "img" | "imgpdf";
 export type ToastKind = "info" | "success" | "warn" | "error";
 
@@ -163,7 +163,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     set((s) => ({
       pillar,
       openGroups:
-        pillar === "preflight"
+        pillar === "preflight" || pillar === "merge"
           ? s.openGroups
           : { ...s.openGroups, [pillar]: true },
       mobileRailOpen: false

@@ -22,6 +22,7 @@ import { ShibaImpose, ShibaPrepress } from "@/core/engines";
 import { saveBlobToDisk } from "@/platform/files";
 import { useUiStore } from "@/store/useUiStore";
 import { useWorkspaceStore, type PageSlot } from "@/store/useWorkspaceStore";
+import { BleedView } from "./BleedView";
 
 const MM_TO_PT = 72.0 / 25.4;
 const PT_TO_MM = 25.4 / 72.0;
@@ -346,11 +347,30 @@ export function PrepressView() {
     const doc = sourceDocs.get(slot.docId);
     const orig = doc?.origPages[slot.origIdx];
     if (!orig) return { wPt: 595, hPt: 842 };
-    const isRot90 = ((orig.rot + slot.extraRot) % 180) !== 0;
-    return {
-      wPt: isRot90 ? orig.hPt : orig.wPt,
-      hPt: isRot90 ? orig.wPt : orig.hPt
-    };
+    const totalRot = ((orig.rot + slot.extraRot) % 360 + 360) % 360;
+    const isRot90 = (totalRot % 180) !== 0;
+    const wPt = isRot90 ? orig.hPt : orig.wPt;
+    const hPt = isRot90 ? orig.wPt : orig.hPt;
+
+    const pb = doc?.preflight?.pageBoxes?.[slot.origIdx];
+    if (pb?.hasTrimBox && pb.trimBox && pb.cropBox) {
+      const tb = pb.trimBox;
+      const cb = pb.cropBox;
+      const physL = Math.max(0, tb.x - cb.x);
+      const physB = Math.max(0, tb.y - cb.y);
+      const physR = Math.max(0, cb.x + cb.width - (tb.x + tb.width));
+      const physT = Math.max(0, cb.y + cb.height - (tb.y + tb.height));
+      let vis = { left: physL, right: physR, top: physT, bottom: physB };
+      if (totalRot === 90) vis = { top: physL, bottom: physR, left: physB, right: physT };
+      else if (totalRot === 180) vis = { left: physR, right: physL, top: physB, bottom: physT };
+      else if (totalRot === 270) vis = { bottom: physL, top: physR, right: physB, left: physT };
+
+      if (vis.left > 0.5 || vis.right > 0.5 || vis.top > 0.5 || vis.bottom > 0.5) {
+        return { wPt, hPt, trimInsetPt: vis };
+      }
+    }
+
+    return { wPt, hPt };
   };
 
   const plan = useMemo(() => {
@@ -1695,7 +1715,14 @@ export function PrepressView() {
   }
 
   // =========================================================================
-  // SUB-VIEW 3: PURE K100 PREVIEW & EXPORT
+  // SUB-VIEW 3: SMART BLEED STUDIO
+  // =========================================================================
+  if (prepressSub === "bleed") {
+    return <BleedView />;
+  }
+
+  // =========================================================================
+  // SUB-VIEW 4: PURE K100 PREVIEW & EXPORT
   // =========================================================================
   const safeK100Idx = Math.min(k100PreviewIdx, Math.max(0, pages.length - 1));
   const k100Slot = pages[safeK100Idx];

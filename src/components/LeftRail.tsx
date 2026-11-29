@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   BookOpen,
   ChevronDown,
+  Combine,
   Contrast,
   FileLock2,
   FileText,
@@ -13,6 +14,7 @@ import {
   Layers,
   LayoutGrid,
   List,
+  Maximize2,
   Minimize2,
   Moon,
   PenLine,
@@ -29,6 +31,7 @@ import {
 } from "lucide-react";
 import { useUiStore, type Theme } from "@/store/useUiStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { useMergeStore } from "@/store/useMergeStore";
 import { buildAggregatedPreflightItems } from "@/core/preflight-audit";
 import { isTauriDesktop, openFilesWithPicker } from "@/platform/files";
 import { checkDesktopUpdate, type AvailableDesktopUpdate } from "@/platform/updater";
@@ -59,6 +62,7 @@ export function LeftRail() {
   } = useUiStore();
 
   const { docOrder, sourceDocs, pages, loadPdfFiles, removeDoc, clearAll } = useWorkspaceStore();
+  const mergeCount = useMergeStore((s) => s.items.length);
 
   const preflightBadge = React.useMemo(() => {
     if (!pages.length || !docOrder.length) return { visible: false, count: 0, status: "ok" as "ok" | "warn" | "err" };
@@ -269,6 +273,25 @@ export function LeftRail() {
           </div>
         </div>
 
+        {/* Pillar: Merge PDF (Standalone) */}
+        <button
+          id="navMergeBtn"
+          className={`big-tool-btn${pillar === "merge" ? " active" : ""}`}
+          type="button"
+          onClick={() => setPillar("merge")}
+        >
+          <span className="tool-icon-box">
+            <Combine size={16} />
+          </span>
+          <span className="tool-btn-copy">
+            <span className="tool-btn-title-row">
+              <span className="tool-btn-title">{t("pillarMerge")}</span>
+              {mergeCount > 0 && <span className="status-pill ok">{mergeCount}</span>}
+            </span>
+            <span className="tool-btn-desc">{t("pillarMergeSub")}</span>
+          </span>
+        </button>
+
         {/* Group 2: Prepress & Impose */}
         <div className={`rail-group${openGroups.prepress ? " open" : ""}`}>
           <button
@@ -305,6 +328,14 @@ export function LeftRail() {
             >
               <Scissors size={14} />
               <span>{t("navSubSplit")}</span>
+            </button>
+            <button
+              className={`rail-sub-btn${pillar === "prepress" && prepressSub === "bleed" ? " active" : ""}`}
+              type="button"
+              onClick={() => setPrepressSub("bleed")}
+            >
+              <Maximize2 size={14} />
+              <span>{t("navSubBleed")}</span>
             </button>
             <button
               className={`rail-sub-btn${pillar === "prepress" && prepressSub === "k100" ? " active" : ""}`}

@@ -794,6 +794,28 @@ window.ShibaPrepress = (function () {
     let gradientCount = 0;
     let hasTrimBox = false;
     let hasBleedBox = false;
+    const pageBoxes = [];
+
+    function readBoxRect(page, boxName) {
+      try {
+        const raw = page.node.lookup(PDFLib.PDFName.of(boxName));
+        if (!raw || !(raw instanceof PDFLib.PDFArray) || raw.size() < 4) return null;
+        const nums = [];
+        for (let i = 0; i < 4; i++) {
+          const it = raw.lookup(i);
+          const v = it && typeof it.asNumber === "function" ? it.asNumber() : (it && typeof it.numberValue === "function" ? it.numberValue() : NaN);
+          if (!Number.isFinite(v)) return null;
+          nums.push(v);
+        }
+        const x = Math.min(nums[0], nums[2]);
+        const y = Math.min(nums[1], nums[3]);
+        const width = Math.abs(nums[2] - nums[0]);
+        const height = Math.abs(nums[3] - nums[1]);
+        return width > 0 && height > 0 ? { x, y, width, height } : null;
+      } catch (_) {
+        return null;
+      }
+    }
 
     const allFonts = new Map();
     const fontDetailsMap = new Map();
@@ -942,9 +964,45 @@ window.ShibaPrepress = (function () {
 
     for (let pIdx = 0; pIdx < pages.length; pIdx++) {
       const page = pages[pIdx];
-      if (page.node.get(PDFLib.PDFName.of("TrimBox"))) hasTrimBox = true;
-      if (page.node.get(PDFLib.PDFName.of("BleedBox"))) hasBleedBox = true;
-      const rawCrop = page.getCropBox();
+      const pageTrim = readBoxRect(page, "TrimBox");
+      const pageBleed = readBoxRect(page, "BleedBox");
+      const pageCrop = readBoxRect(page, "CropBox") || page.getCropBox();
+      const pageMedia = readBoxRect(page, "MediaBox") || page.getMediaBox();
+      if (pageTrim) hasTrimBox = true;
+      if (pageBleed) hasBleedBox = true;
+      const effTrim = pageTrim || pageCrop;
+      const effBleed = pageBleed || pageCrop;
+      const pRot = ((Math.round((page.getRotation && page.getRotation().angle) || 0) % 360) + 360) % 360;
+      const physL = Math.max(0, effTrim.x - effBleed.x);
+      const physB = Math.max(0, effTrim.y - effBleed.y);
+      const physR = Math.max(0, effBleed.x + effBleed.width - (effTrim.x + effTrim.width));
+      const physT = Math.max(0, effBleed.y + effBleed.height - (effTrim.y + effTrim.height));
+      let visBleedPt = { left: physL, right: physR, top: physT, bottom: physB };
+      if (pRot === 90) visBleedPt = { top: physL, bottom: physR, left: physB, right: physT };
+      else if (pRot === 180) visBleedPt = { left: physR, right: physL, top: physB, bottom: physT };
+      else if (pRot === 270) visBleedPt = { bottom: physL, top: physR, right: physB, left: physT };
+      const ptToMm = 25.4 / 72.0;
+      const bleedMm = {
+        left: Number((visBleedPt.left * ptToMm).toFixed(2)),
+        right: Number((visBleedPt.right * ptToMm).toFixed(2)),
+        top: Number((visBleedPt.top * ptToMm).toFixed(2)),
+        bottom: Number((visBleedPt.bottom * ptToMm).toFixed(2))
+      };
+      const isRot90 = pRot % 180 !== 0;
+      pageBoxes.push({
+        hasTrimBox: Boolean(pageTrim),
+        hasBleedBox: Boolean(pageBleed),
+        rot: pRot,
+        trimBox: effTrim,
+        bleedBox: effBleed,
+        cropBox: pageCrop,
+        mediaBox: pageMedia,
+        bleedMm,
+        minBleedMm: Math.min(bleedMm.left, bleedMm.right, bleedMm.top, bleedMm.bottom),
+        trimWMm: Number(((isRot90 ? effTrim.height : effTrim.width) * ptToMm).toFixed(2)),
+        trimHMm: Number(((isRot90 ? effTrim.width : effTrim.height) * ptToMm).toFixed(2))
+      });
+      const rawCrop = pageCrop;
       const res = page.node.lookup(PDFLib.PDFName.of("Resources"));
       let hasRgbGroup = false;
       const grp = page.node.lookup(PDFLib.PDFName.of("Group"));
@@ -1238,6 +1296,7 @@ window.ShibaPrepress = (function () {
       totalImages: seenImgRefs.size,
       hasTrimBox,
       hasBleedBox,
+      pageBoxes,
       nonK100Pages: nonK100PageIndices.size,
       nonK100Locs,
       lowDpiLocs,

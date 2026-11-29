@@ -27,7 +27,7 @@ import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 const PT_TO_MM = 25.4 / 72.0;
 
 export function PreflightView() {
-  const { lang, rightWidth, setRightWidth, pushToast, t, openFlipbook, setInfoModalOpen, setRightStatus } =
+  const { lang, rightWidth, setRightWidth, pushToast, t, openFlipbook, setInfoModalOpen, setRightStatus, setPrepressSub } =
     useUiStore();
   const { docOrder, sourceDocs, pages, getSlotPreviewCanvas, buildWorkspacePdfBytes } = useWorkspaceStore();
 
@@ -434,6 +434,20 @@ export function PreflightView() {
                       >
                         <Wrench size={11} />
                         <span>{t("pfFixK100Btn")}</span>
+                      </button>
+                    )}
+
+                    {it.fixAction === "openBleed" && (
+                      <button
+                        type="button"
+                        className="pf-jump-chip"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setPrepressSub("bleed");
+                        }}
+                      >
+                        <Wrench size={11} />
+                        <span>{t("pfFixBleedBtn")}</span>
                       </button>
                     )}
                   </div>

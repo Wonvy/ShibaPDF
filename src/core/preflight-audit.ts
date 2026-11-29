@@ -21,7 +21,7 @@ export interface PreflightAuditItem {
   title: string;
   desc: string;
   locations: PreflightHighlightLoc[];
-  fixAction?: "exportK100";
+  fixAction?: "exportK100" | "openBleed";
 }
 
 export interface PreflightFlatStep {
@@ -193,15 +193,71 @@ export function buildAggregatedPreflightItems(
     });
   }
 
-  // 2. Bleed & Size
-  if (!uniformSize) {
+  // 2. Bleed & Size (prefer explicit PDF TrimBox/BleedBox when available, fallback to KNOWN_NET_SIZES)
+  const slotPageBoxes = pages.map((s) => sourceDocs.get(s.docId)?.preflight?.pageBoxes?.[s.origIdx] || null);
+  const allHaveExplicitTrim = slotPageBoxes.every((pb) => Boolean(pb?.hasTrimBox));
+
+  if (!uniformSize && !allHaveExplicitTrim) {
     items.push({
       id: "bleed",
       status: "warn",
       title: t("pfBleedTitle"),
       desc: t("pfBleedMixed"),
+      fixAction: "openBleed",
       locations: []
     });
+  } else if (allHaveExplicitTrim) {
+    const lowBleedSlots: number[] = [];
+    let sampleBleedVal = 3;
+    let sampleTrimW = firstSz.wMm;
+    let sampleTrimH = firstSz.hMm;
+
+    slotPageBoxes.forEach((pb, slotIdx) => {
+      if (!pb) return;
+      const b = pb.bleedMm || { left: 0, right: 0, top: 0, bottom: 0 };
+      const sidesOk = [b.left, b.right, b.top, b.bottom].filter((v: number) => v >= 2.4).length;
+      if (sidesOk < 3 || b.top < 2.4 || b.bottom < 2.4) {
+        lowBleedSlots.push(slotIdx);
+      } else {
+        sampleBleedVal = Math.max(b.left, b.right, b.top, b.bottom);
+      }
+      if (slotIdx === 0) {
+        sampleTrimW = pb.trimWMm || firstSz.wMm;
+        sampleTrimH = pb.trimHMm || firstSz.hMm;
+      }
+    });
+
+    if (lowBleedSlots.length > 0) {
+      const noBleedLocs: PreflightHighlightLoc[] = lowBleedSlots.map((slotIdx) => ({
+        slotIdx,
+        u: 0.008,
+        v: 0.01,
+        uw: 0.984,
+        vh: 0.98,
+        isPerimeter: true,
+        label: t("pfTagNoBleed")
+      }));
+      items.push({
+        id: "bleed",
+        status: "warn",
+        title: t("pfBleedTitle"),
+        desc: t("pfBleedNone", { w: sampleTrimW.toFixed(1), h: sampleTrimH.toFixed(1) }),
+        fixAction: "openBleed",
+        locations: noBleedLocs
+      });
+    } else {
+      items.push({
+        id: "bleed",
+        status: "ok",
+        title: t("pfBleedTitle"),
+        desc: t("pfBleedHas", {
+          w: firstSz.wMm.toFixed(1),
+          h: firstSz.hMm.toFixed(1),
+          b: Number(sampleBleedVal.toFixed(1))
+        }),
+        locations: []
+      });
+    }
   } else if (matchedBleed === 0) {
     const noBleedLocs: PreflightHighlightLoc[] = pages.map((_, slotIdx) => ({
       slotIdx,
@@ -217,6 +273,7 @@ export function buildAggregatedPreflightItems(
       status: "warn",
       title: t("pfBleedTitle"),
       desc: t("pfBleedNone", { w: firstSz.wMm.toFixed(1), h: firstSz.hMm.toFixed(1) }),
+      fixAction: "openBleed",
       locations: noBleedLocs
     });
   } else if (matchedBleed !== null && matchedBleed > 0) {

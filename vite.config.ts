@@ -34,7 +34,7 @@ export default defineConfig({
     }
   },
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version || "2.4.0")
+    __APP_VERSION__: JSON.stringify(pkg.version || "2.5.0")
   },
   build: {
     outDir: isSingleFile ? "dist-offline" : "dist",

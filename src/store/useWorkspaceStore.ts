@@ -80,6 +80,7 @@ interface WorkspaceState {
   buildWorkspacePdfBytes: (slotsOverride?: PageSlot[]) => Promise<Uint8Array>;
   updateSlotEdits: (slotIdx: number, patch: Partial<Pick<PageSlot, "edits" | "imgEdits">>) => void;
   setAnnotations: (updater: any[] | ((prev: any[]) => any[])) => void;
+  applyProcessedPdfToWorkspace: (bytes: Uint8Array, fileName: string, toastMsg?: string) => Promise<void>;
   extractSelectedPdf: () => Promise<void>;
   exportAllMergedPdf: () => Promise<void>;
   exportSelectedImages: (format?: "png" | "jpg", dpi?: number) => Promise<void>;
@@ -420,7 +421,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       const curSnap = undoAssets.serializePages(s.pages);
       const prevSnap = s.undoStack[s.undoStack.length - 1];
       const restored = undoAssets.deserializePages<PageSlot[]>(prevSnap).filter((p) => s.sourceDocs.has(p.docId));
+      const restoredDocs = Array.from(new Set(restored.map((p) => p.docId)));
       set({
+        docOrder: restoredDocs.length ? restoredDocs : s.docOrder,
         pages: restored,
         undoStack: s.undoStack.slice(0, -1),
         redoStack: [...s.redoStack.slice(-24), curSnap],
@@ -435,7 +438,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       const curSnap = undoAssets.serializePages(s.pages);
       const nextSnap = s.redoStack[s.redoStack.length - 1];
       const restored = undoAssets.deserializePages<PageSlot[]>(nextSnap).filter((p) => s.sourceDocs.has(p.docId));
+      const restoredDocs = Array.from(new Set(restored.map((p) => p.docId)));
       set({
+        docOrder: restoredDocs.length ? restoredDocs : s.docOrder,
         pages: restored,
         undoStack: [...s.undoStack.slice(-24), curSnap],
         redoStack: s.redoStack.slice(0, -1),
@@ -491,6 +496,49 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       const next = typeof updater === "function" ? updater(s.annotations) : updater;
       set({ annotations: next });
       scheduleMetaPersist(get);
+    },
+
+    applyProcessedPdfToWorkspace: async (bytes, fileName, toastMsg) => {
+      const s = get();
+      const ui = useUiStore.getState();
+      set({ busy: true, busyLabel: ui.lang === "zh" ? "正在应用到工作区..." : "Applying to workspace..." });
+      try {
+        if (s.pages.length) pushUndoSnapshot();
+        const docId = `doc_${Date.now()}_${uidSeq++}`;
+        const entry = await parsePdfEntry(docId, fileName, bytes.byteLength, bytes);
+
+        const nextDocs = new Map(s.sourceDocs);
+        nextDocs.set(docId, entry);
+
+        const newPages: PageSlot[] = [];
+        for (let i = 0; i < entry.origPages.length; i++) {
+          newPages.push({
+            uid: `slot_${uidSeq++}`,
+            docId,
+            origIdx: i,
+            extraRot: 0,
+            selected: false,
+            edits: [],
+            imgEdits: []
+          });
+        }
+
+        void saveSourceDocBinary({ id: docId, name: fileName, size: bytes.byteLength, rawBytes: bytes });
+
+        set({
+          sourceDocs: nextDocs,
+          docOrder: [docId],
+          pages: newPages,
+          activeSlotIdx: 0,
+          previewSlotIdx: 0
+        });
+        scheduleMetaPersist(get);
+        if (toastMsg) ui.pushToast(toastMsg, "success");
+      } catch (err: any) {
+        ui.pushToast(ui.t("errExportPdf") + (err?.message || String(err)), "error");
+      } finally {
+        set({ busy: false, busyLabel: "" });
+      }
     },
 
     extractSelectedPdf: async () => {
