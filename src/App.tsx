@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { FileUp } from "lucide-react";
+import { BookOpen, Upload } from "lucide-react";
 import { useUiStore } from "@/store/useUiStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { openFilesWithPicker } from "@/platform/files";
@@ -10,12 +10,25 @@ import { OrganizeTopStrip, OrganizeView } from "@/features/pages/OrganizeView";
 import { ContentEditView } from "@/features/pages/ContentEditView";
 import { AnnotateBoardView } from "@/features/pages/AnnotateBoardView";
 import { PrepressView } from "@/features/prepress/PrepressView";
+import { Flipbook3DModal } from "@/features/prepress/Flipbook3DModal";
 import { PreflightView } from "@/features/preflight/PreflightView";
 import { ConvertView } from "@/features/convert/ConvertView";
 
 function EmptyDropState() {
-  const { t, lang } = useUiStore();
+  const { t, lang, setRightStatus } = useUiStore();
   const loadPdfFiles = useWorkspaceStore((s) => s.loadPdfFiles);
+
+  useEffect(() => {
+    setRightStatus({
+      badge: lang === "zh" ? "就绪" : "Ready",
+      badgeKind: "default",
+      main:
+        lang === "zh"
+          ? "拖拽一个或多个 PDF 到此处 · 100% 本地处理"
+          : "Drop one or more PDF files here · 100% local processing",
+      meta: ""
+    });
+  }, [lang, setRightStatus]);
 
   const handleOpen = async () => {
     const files = await openFilesWithPicker(".pdf,application/pdf", true);
@@ -23,49 +36,35 @@ function EmptyDropState() {
   };
 
   return (
-    <div style={{ flex: 1, display: "grid", placeItems: "center", padding: 32 }}>
-      <div
-        onClick={handleOpen}
-        style={{
-          maxWidth: 520,
-          width: "100%",
-          padding: "44px 32px",
-          borderRadius: 18,
-          border: "1.5px dashed var(--border)",
-          background: "var(--surface)",
-          textAlign: "center",
-          cursor: "pointer",
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          gap: 14
-        }}
-      >
-        <div
-          style={{
-            width: 52,
-            height: 52,
-            borderRadius: 14,
-            background: "var(--bg)",
-            display: "grid",
-            placeItems: "center"
-          }}
-        >
-          <FileUp size={24} />
+    <div id="emptyStage" className="center-placeholder">
+      <div id="dropzone" className="drop-surface" role="button" tabIndex={0} onClick={handleOpen}>
+        <div className="drop-icon">
+          <BookOpen size={30} />
         </div>
-        <h2 style={{ margin: 0, fontSize: 19 }}>{t("addPdfBtn")}</h2>
-        <p style={{ margin: 0, fontSize: 13, opacity: 0.72, lineHeight: 1.6 }}>
-          {lang === "zh"
-            ? "拖拽一个或多个 PDF 到此处，或点击选择文件 · 100% 本地内存运行，零服务器上传"
-            : "Drop one or more PDF files here, or click to browse · 100% local in browser memory"}
+        <h2>{t("emptyHeading") || (lang === "zh" ? "打开或拖入 PDF 文件" : "Open or Drop PDF Files")}</h2>
+        <p>
+          {t("emptySub") ||
+            (lang === "zh"
+              ? "支持多 PDF 拖入合并、拼版印刷、印前检查高亮定位、原位改字、导图片与体积压缩"
+              : "Merge PDFs, print imposition, preflight spotlight, in-place edit, image export & compression")}
         </p>
+        <div className="drop-cta">
+          <Upload size={16} />
+          <span>{t("addPdfBtn")}</span>
+        </div>
+        <div className="empty-foot">
+          {t("localFootnote") ||
+            (lang === "zh"
+              ? "100% 浏览器本地处理 · 支持 Ctrl + 滚轮丝滑缩放画布"
+              : "100% local processing · Ctrl + Wheel to zoom canvas")}
+        </div>
       </div>
     </div>
   );
 }
 
 export function App() {
-  const { pillar, pagesSub, setInfoModalOpen, infoModalOpen } = useUiStore();
+  const { pillar, pagesSub, setInfoModalOpen, infoModalOpen, openFlipbook } = useUiStore();
   const { pages, restoreFromStorage, undo, redo } = useWorkspaceStore();
 
   useEffect(() => {
@@ -74,6 +73,13 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "F5") {
+        if (pages.length) {
+          ev.preventDefault();
+          openFlipbook();
+        }
+        return;
+      }
       const target = ev.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
         return;
@@ -97,7 +103,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, pages.length, infoModalOpen, setInfoModalOpen]);
+  }, [undo, redo, pages.length, infoModalOpen, setInfoModalOpen, openFlipbook]);
 
   const hasPages = pages.length > 0;
   const isOrganize = pillar === "pages" && pagesSub === "organize";
@@ -120,6 +126,7 @@ export function App() {
         {renderContent()}
       </WorkbenchLayout>
       <PdfInfoModal />
+      <Flipbook3DModal />
       <ToastContainer />
     </>
   );

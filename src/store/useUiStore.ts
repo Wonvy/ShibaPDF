@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { translate } from "@/core/engines";
 
 export type Lang = "zh" | "en";
-export type Theme = "light" | "dark";
+export type Theme = "dark" | "light" | "paper";
 export type Pillar = "pages" | "prepress" | "preflight" | "convert";
 export type PagesSub = "organize" | "text" | "annotate";
 export type PrepressSub = "impose" | "split" | "k100";
@@ -14,6 +14,13 @@ export interface ToastItem {
   id: number;
   message: string;
   kind: ToastKind;
+}
+
+export interface RightStatusInfo {
+  badge: string;
+  badgeKind?: "default" | "ok" | "warn" | "err" | "busy";
+  main: string;
+  meta: string;
 }
 
 interface UiState {
@@ -28,8 +35,11 @@ interface UiState {
   rightWidth: number;
   orgPreviewOpen: boolean;
   orgGridScale: number;
+  navSubLayout: "list" | "grid";
   mobileRailOpen: boolean;
   infoModalOpen: boolean;
+  flipbookTrigger: number;
+  rightStatus: RightStatusInfo;
   toasts: ToastItem[];
 
   t: (key: string, vars?: Record<string, string | number>) => string;
@@ -46,8 +56,11 @@ interface UiState {
   setRightWidth: (w: number) => void;
   setOrgPreviewOpen: (open: boolean) => void;
   setOrgGridScale: (scale: number) => void;
+  setNavSubLayout: (layout: "list" | "grid") => void;
   setMobileRailOpen: (open: boolean) => void;
   setInfoModalOpen: (open: boolean) => void;
+  openFlipbook: () => void;
+  setRightStatus: (status: RightStatusInfo) => void;
   pushToast: (message: string, kind?: ToastKind, durationMs?: number) => void;
   dismissToast: (id: number) => void;
 }
@@ -57,7 +70,7 @@ let toastSeq = 1;
 function getInitialTheme(): Theme {
   try {
     const saved = localStorage.getItem("shibapdf_theme");
-    if (saved === "dark" || saved === "light") return saved;
+    if (saved === "dark" || saved === "light" || saved === "paper") return saved;
     if (window.matchMedia?.("(prefers-color-scheme: dark)").matches) return "dark";
   } catch {
     // ignore
@@ -101,8 +114,17 @@ export const useUiStore = create<UiState>((set, get) => ({
     }
   })(),
   orgGridScale: 1.0,
+  navSubLayout: (() => {
+    try {
+      return localStorage.getItem("shibapdf_nav_sub_layout") === "grid" ? "grid" : "list";
+    } catch {
+      return "list";
+    }
+  })(),
   mobileRailOpen: false,
   infoModalOpen: false,
+  flipbookTrigger: 0,
+  rightStatus: { badge: "就绪", badgeKind: "default", main: "", meta: "" },
   toasts: [],
 
   t: (key, vars) => translate(get().lang, key, vars),
@@ -132,7 +154,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
 
   toggleTheme: () => {
-    const next: Theme = get().theme === "light" ? "dark" : "light";
+    const cur = get().theme;
+    const next: Theme = cur === "dark" ? "light" : cur === "light" ? "paper" : "dark";
     get().setTheme(next);
   },
 
@@ -206,8 +229,18 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
 
   setOrgGridScale: (scale) => set({ orgGridScale: Math.max(0.6, Math.min(1.8, scale)) }),
+  setNavSubLayout: (layout) => {
+    try {
+      localStorage.setItem("shibapdf_nav_sub_layout", layout);
+    } catch {
+      // ignore
+    }
+    set({ navSubLayout: layout });
+  },
   setMobileRailOpen: (open) => set({ mobileRailOpen: open }),
   setInfoModalOpen: (open) => set({ infoModalOpen: open }),
+  openFlipbook: () => set((s) => ({ flipbookTrigger: s.flipbookTrigger + 1 })),
+  setRightStatus: (rightStatus) => set({ rightStatus }),
 
   pushToast: (message, kind = "info", durationMs) => {
     const text = String(message || "").trim();

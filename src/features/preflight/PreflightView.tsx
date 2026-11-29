@@ -1,255 +1,125 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Crosshair, ShieldAlert, ShieldCheck, Wrench, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Info,
+  Minus,
+  Plus,
+  Wrench,
+  XCircle
+} from "lucide-react";
 import { PDFLib } from "@/core/pdf-runtime";
 import { ShibaPrepress } from "@/core/engines";
+import {
+  buildAggregatedPreflightItems,
+  buildPreflightFlatSteps,
+  type PreflightAuditItem,
+  type PreflightHighlightLoc
+} from "@/core/preflight-audit";
 import { saveBlobToDisk } from "@/platform/files";
 import { useUiStore } from "@/store/useUiStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 
-interface SpotlightLoc {
-  slotIdx: number;
-  u: number;
-  v: number;
-  uw: number;
-  vh: number;
-  kind: string;
-  label: string;
-}
-
-interface AuditItem {
-  id: string;
-  title: string;
-  detail: string;
-  status: "ok" | "warn" | "err";
-  locs: SpotlightLoc[];
-  canFixK100?: boolean;
-}
+const PT_TO_MM = 25.4 / 72.0;
 
 export function PreflightView() {
-  const { lang, pushToast, t } = useUiStore();
+  const { lang, rightWidth, setRightWidth, pushToast, t, openFlipbook, setInfoModalOpen, setRightStatus } =
+    useUiStore();
   const { docOrder, sourceDocs, pages, getSlotPreviewCanvas, buildWorkspacePdfBytes } = useWorkspaceStore();
+
   const [focusSlotIdx, setFocusSlotIdx] = useState<number>(0);
-  const [activeLocs, setActiveLocs] = useState<SpotlightLoc[]>([]);
+  const [selectedCardIdx, setSelectedCardIdx] = useState<number>(-1);
+  const [activeLocs, setActiveLocs] = useState<PreflightHighlightLoc[]>([]);
   const [stepCursor, setStepCursor] = useState<number>(-1);
+  const [zoom, setZoom] = useState<number>(1.0);
+  const [stageViewportW, setStageViewportW] = useState<number>(740);
   const [fixing, setFixing] = useState(false);
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
 
-  const auditItems = useMemo<AuditItem[]>(() => {
-    const items: AuditItem[] = [];
-    if (!docOrder.length) return items;
+  const safeSlotIdx = Math.min(focusSlotIdx, Math.max(0, pages.length - 1));
 
-    const nonK100Locs: SpotlightLoc[] = [];
-    const lowDpiLocs: SpotlightLoc[] = [];
-    const rgbLocs: SpotlightLoc[] = [];
-    const unembFonts: string[] = [];
-    let smaskTotal = 0;
-    let gradTotal = 0;
-    let hasBleed = false;
-    let anyEncrypted = false;
-    let totalSingleEquiv = 0;
+  const auditItems = useMemo<PreflightAuditItem[]>(
+    () => buildAggregatedPreflightItems(docOrder, sourceDocs, pages, t),
+    [docOrder, sourceDocs, pages, t]
+  );
 
-    docOrder.forEach((docId) => {
-      const doc = sourceDocs.get(docId);
-      const pf = doc?.preflight;
-      if (!pf) return;
-      if (pf.hasBleedBox || pf.matchedBleed > 0) hasBleed = true;
-      if (pf.isEncrypted) anyEncrypted = true;
-      smaskTotal += pf.smaskCount || 0;
-      gradTotal += pf.gradientCount || 0;
-      totalSingleEquiv += pf.singleEquivPages || doc.origPages.length;
+  const flatSteps = useMemo(() => buildPreflightFlatSteps(auditItems), [auditItems]);
 
-      const mapZeroIdx = (origZeroIdx: number) => {
-        const hit = pages.findIndex((s) => s.docId === docId && s.origIdx === origZeroIdx);
-        return hit >= 0 ? hit : -1;
-      };
+  const okCount = auditItems.filter((i) => i.status === "ok").length;
+  const warnCount = auditItems.filter((i) => i.status === "warn").length;
+  const errCount = auditItems.filter((i) => i.status === "err").length;
 
-      (pf.nonK100Locs || []).forEach((loc: any) => {
-        const sIdx = mapZeroIdx(loc.pageIdx ?? 0);
-        if (sIdx >= 0) {
-          nonK100Locs.push({
-            slotIdx: sIdx,
-            u: loc.u ?? 0.05,
-            v: loc.v ?? 0.05,
-            uw: loc.uw ?? 0.9,
-            vh: loc.vh ?? 0.9,
-            kind: "nonK100",
-            label: lang === "zh" ? "四色黑文字" : "4-Color Rich Black"
-          });
-        }
-      });
+  const { pageWPt, pageHPt } = useMemo(() => {
+    const slot = pages[safeSlotIdx];
+    if (!slot) return { pageWPt: 595, pageHPt: 842 };
+    const orig = sourceDocs.get(slot.docId)?.origPages[slot.origIdx];
+    if (!orig) return { pageWPt: 595, pageHPt: 842 };
+    const isRot90 = ((orig.rot + slot.extraRot) % 180) !== 0;
+    return {
+      pageWPt: Math.max(72, isRot90 ? orig.hPt : orig.wPt),
+      pageHPt: Math.max(72, isRot90 ? orig.wPt : orig.hPt)
+    };
+  }, [pages, safeSlotIdx, sourceDocs]);
 
-      (pf.lowDpiLocs || []).forEach((loc: any) => {
-        const sIdx = mapZeroIdx(loc.pageIdx ?? 0);
-        if (sIdx >= 0) {
-          lowDpiLocs.push({
-            slotIdx: sIdx,
-            u: loc.u ?? 0.05,
-            v: loc.v ?? 0.05,
-            uw: loc.uw ?? 0.4,
-            vh: loc.vh ?? 0.4,
-            kind: "lowDpi",
-            label: `${Math.round(loc.dpi || 0)} DPI`
-          });
-        }
-      });
+  const stageCssW = Math.round(Math.min(720, Math.max(240, stageViewportW - 64)) * zoom);
 
-      (pf.rgbImgLocs || []).forEach((loc: any) => {
-        const sIdx = mapZeroIdx(loc.pageIdx ?? 0);
-        if (sIdx >= 0) {
-          rgbLocs.push({
-            slotIdx: sIdx,
-            u: loc.u ?? 0.05,
-            v: loc.v ?? 0.05,
-            uw: loc.uw ?? 0.4,
-            vh: loc.vh ?? 0.4,
-            kind: "rgbImg",
-            label: "RGB Image"
-          });
-        }
-      });
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const updateW = () => {
+      const w = el.clientWidth;
+      if (w > 0) setStageViewportW(w);
+    };
+    updateW();
+    const ro = new ResizeObserver(updateW);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-      (pf.fontDetails || []).forEach((f: any) => {
-        if (!f.embedded && !unembFonts.includes(f.name)) unembFonts.push(f.name);
-      });
-    });
+  const matchedCursor = useMemo(() => {
+    if (!activeLocs.length) return stepCursor;
+    const idx = flatSteps.findIndex((st) => st.cardIdx === selectedCardIdx && st.slotIdx === safeSlotIdx);
+    return idx >= 0 ? idx : stepCursor;
+  }, [flatSteps, selectedCardIdx, safeSlotIdx, activeLocs.length, stepCursor]);
 
-    items.push({
-      id: "k100",
-      title: lang === "zh" ? "四色黑文字检测 (K100)" : "4-Color Rich Black Text",
-      detail: nonK100Locs.length
-        ? lang === "zh"
-          ? `检出 ${nonK100Locs.length} 处非纯黑文字区域，点击可高亮定位`
-          : `Found ${nonK100Locs.length} rich black text spot(s) — click to spotlight`
-        : lang === "zh"
-          ? "未检出异常四色黑文字"
-          : "No problematic 4-color rich black text found",
-      status: nonK100Locs.length ? "warn" : "ok",
-      locs: nonK100Locs,
-      canFixK100: nonK100Locs.length > 0
-    });
-
-    items.push({
-      id: "bleed",
-      title: lang === "zh" ? "出血位检测 (BleedBox)" : "Bleed Margins",
-      detail: hasBleed
-        ? lang === "zh"
-          ? "文档包含标准出血位或 BleedBox 定义"
-          : "BleedBox or standard bleed margin detected"
-        : lang === "zh"
-          ? "未检测到 BleedBox，满版印刷建议预留 3mm 出血"
-          : "No BleedBox detected; 3mm bleed recommended for full-bleed print",
-      status: hasBleed ? "ok" : "warn",
-      locs: []
-    });
-
-    items.push({
-      id: "fonts",
-      title: lang === "zh" ? "字体嵌入检查" : "Font Embedding",
-      detail: unembFonts.length
-        ? lang === "zh"
-          ? `有 ${unembFonts.length} 个字体未嵌入（${unembFonts.slice(0, 3).join(", ")}）`
-          : `${unembFonts.length} unembedded font(s): ${unembFonts.slice(0, 3).join(", ")}`
-        : lang === "zh"
-          ? "所有字体均已嵌入或已转曲"
-          : "All fonts are embedded or outlined",
-      status: unembFonts.length ? "err" : "ok",
-      locs: []
-    });
-
-    items.push({
-      id: "dpi",
-      title: lang === "zh" ? "图片有效印刷精度 (DPI)" : "Effective Image DPI",
-      detail: lowDpiLocs.length
-        ? lang === "zh"
-          ? `检出 ${lowDpiLocs.length} 处低于 250 DPI 的位图，点击定位高亮`
-          : `${lowDpiLocs.length} low-DPI bitmap(s) (<250 DPI) — click to spotlight`
-        : lang === "zh"
-          ? "图片有效分辨率满足印刷要求"
-          : "Placed image resolutions meet print standards",
-      status: lowDpiLocs.length ? "warn" : "ok",
-      locs: lowDpiLocs
-    });
-
-    items.push({
-      id: "colorspace",
-      title: lang === "zh" ? "色彩空间 (RGB / CMYK)" : "Color Space (RGB / CMYK)",
-      detail: rgbLocs.length
-        ? lang === "zh"
-          ? `检出 ${rgbLocs.length} 处 RGB 图像，胶印制版建议关注色差`
-          : `${rgbLocs.length} RGB image(s) detected`
-        : lang === "zh"
-          ? "未检出 RGB 位图，色彩空间整洁"
-          : "No RGB bitmaps detected",
-      status: rgbLocs.length ? "warn" : "ok",
-      locs: rgbLocs
-    });
-
-    items.push({
-      id: "transparency",
-      title: lang === "zh" ? "透明度与渐变" : "Transparency & Gradients",
-      detail:
-        smaskTotal + gradTotal > 0
-          ? lang === "zh"
-            ? `包含 ${smaskTotal} 处透明遮罩、${gradTotal} 处矢量渐变（印前将无损保留）`
-            : `${smaskTotal} soft masks & ${gradTotal} gradients (preserved losslessly)`
-          : lang === "zh"
-            ? "无复杂透明度叠印风险"
-            : "No complex transparency layers detected",
-      status: "ok",
-      locs: []
-    });
-
-    const is4p = totalSingleEquiv > 0 && totalSingleEquiv % 4 === 0;
-    items.push({
-      id: "booklet4p",
-      title: lang === "zh" ? "骑马钉 4P 倍数检查" : "4P Booklet Multiple",
-      detail: is4p
-        ? lang === "zh"
-          ? `等效 ${totalSingleEquiv}P，正好为 4 的倍数`
-          : `${totalSingleEquiv}P total — exact multiple of 4`
-        : lang === "zh"
-          ? `等效 ${totalSingleEquiv}P，骑马钉拼版将自动补齐空白页至 ${Math.ceil(totalSingleEquiv / 4) * 4}P`
-          : `${totalSingleEquiv}P total — saddle-stitch auto-pads to ${Math.ceil(totalSingleEquiv / 4) * 4}P`,
-      status: is4p ? "ok" : "warn",
-      locs: []
-    });
-
-    items.push({
-      id: "security",
-      title: lang === "zh" ? "PDF 加密与权限" : "Encryption & Security",
-      detail: anyEncrypted
-        ? lang === "zh"
-          ? "检测到文档加密标志，已自动兼容读取"
-          : "Encrypted flag detected; handled safely"
-        : lang === "zh"
-          ? "无加密限制，可直接印刷输出"
-          : "Unencrypted and print-ready",
-      status: anyEncrypted ? "warn" : "ok",
-      locs: []
-    });
-
-    return items;
-  }, [docOrder, sourceDocs, pages, lang]);
-
-  const allFlatLocs = useMemo(() => auditItems.flatMap((i) => i.locs), [auditItems]);
-
-  const jumpToLoc = (loc: SpotlightLoc, allGroupLocs?: SpotlightLoc[]) => {
-    setFocusSlotIdx(loc.slotIdx);
-    const samePage = (allGroupLocs || [loc]).filter((x) => x.slotIdx === loc.slotIdx);
+  const jumpToIssue = (cardIdx: number, allLocs: PreflightHighlightLoc[], targetSlotIdx: number, explicitCursor?: number) => {
+    const samePage = allLocs.filter((x) => x.slotIdx === targetSlotIdx);
+    setSelectedCardIdx(cardIdx);
+    setFocusSlotIdx(targetSlotIdx);
     setActiveLocs(samePage);
+    if (typeof explicitCursor === "number") {
+      setStepCursor(explicitCursor);
+    } else {
+      const found = flatSteps.findIndex((st) => st.cardIdx === cardIdx && st.slotIdx === targetSlotIdx);
+      if (found >= 0) setStepCursor(found);
+    }
+    requestAnimationFrame(() => {
+      const cardEl = drawerRef.current?.querySelector(`.pf-card[data-pf-idx="${cardIdx}"]`);
+      if (cardEl && typeof cardEl.scrollIntoView === "function") {
+        cardEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
   };
 
   const stepIssue = (delta: number) => {
-    if (!allFlatLocs.length) return;
-    const next = (stepCursor + delta + allFlatLocs.length) % allFlatLocs.length;
-    setStepCursor(next);
-    jumpToLoc(allFlatLocs[next], [allFlatLocs[next]]);
+    if (!flatSteps.length) return;
+    const cur = matchedCursor >= 0 ? matchedCursor : 0;
+    const next = matchedCursor < 0 && delta > 0 ? 0 : (cur + delta + flatSteps.length) % flatSteps.length;
+    const st = flatSteps[next];
+    jumpToIssue(st.cardIdx, st.locations, st.slotIdx, next);
   };
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const cv = await getSlotPreviewCanvas(focusSlotIdx);
+      const cv = await getSlotPreviewCanvas(safeSlotIdx);
       if (cancelled || !cv || !canvasRef.current) return;
       const dst = canvasRef.current;
       dst.width = cv.width;
@@ -260,7 +130,19 @@ export function PreflightView() {
     return () => {
       cancelled = true;
     };
-  }, [focusSlotIdx, pages, getSlotPreviewCanvas]);
+  }, [safeSlotIdx, pages, getSlotPreviewCanvas]);
+
+  useEffect(() => {
+    setRightStatus({
+      badge: t("pillarPreflight"),
+      badgeKind: errCount > 0 ? "err" : warnCount > 0 ? "warn" : "ok",
+      main:
+        lang === "zh"
+          ? `8 项印前规范检查：${okCount} 通过 · ${warnCount} 留意 · ${errCount} 风险${flatSteps.length ? ` · 点击右侧卡片或「下一条」定位高亮` : ""}`
+          : `8-point preflight audit: ${okCount} passed · ${warnCount} warn · ${errCount} error(s)`,
+      meta: `P${safeSlotIdx + 1}/${pages.length} · ${Math.round(zoom * 100)}%`
+    });
+  }, [okCount, warnCount, errCount, flatSteps.length, safeSlotIdx, pages.length, zoom, lang, t, setRightStatus]);
 
   const handleOneClickK100 = async () => {
     setFixing(true);
@@ -282,200 +164,284 @@ export function PreflightView() {
     }
   };
 
-  const okCount = auditItems.filter((i) => i.status === "ok").length;
-  const warnCount = auditItems.filter((i) => i.status === "warn").length;
-  const errCount = auditItems.filter((i) => i.status === "err").length;
+  const handleRightSplitterDown = (ev: React.PointerEvent<HTMLDivElement>) => {
+    ev.preventDefault();
+    const target = ev.currentTarget;
+    target.classList.add("dragging");
+    document.body.classList.add("is-resizing-col");
+
+    const onMove = (mv: PointerEvent) => {
+      setRightWidth(window.innerWidth - mv.clientX);
+    };
+    const onEnd = (up: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      target.classList.remove("dragging");
+      document.body.classList.remove("is-resizing-col");
+      if (up.type === "pointerup") setRightWidth(window.innerWidth - up.clientX);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  };
+
+  const visibleHighlights = activeLocs.filter((l) => l.slotIdx === safeSlotIdx);
+  const dispStepIdx = matchedCursor >= 0 ? matchedCursor + 1 : 0;
 
   return (
-    <div style={{ flex: 1, display: "flex", minHeight: 0, overflow: "hidden" }}>
-      <div
-        style={{
-          width: 390,
-          flex: "0 0 390px",
-          borderRight: "1px solid var(--border)",
-          overflowY: "auto",
-          padding: 16,
-          display: "flex",
-          flexDirection: "column",
-          gap: 12
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
-            {errCount > 0 ? <ShieldAlert size={18} color="#e03e3e" /> : <ShieldCheck size={18} color="#16a34a" />}
-            <span>{t("pillarPreflight")}</span>
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+      {/* Top Action Strip: Matches v2.1.7 #stripPreflight */}
+      <header className="top-action-strip">
+        <div className="strip-left" style={{ gap: 8 }}>
+          <span style={{ fontSize: 13.5, fontWeight: 600 }}>{t("preflightReportTitle")}</span>
+          <div id="pfScorePills" style={{ display: "flex", gap: 6 }}>
+            {errCount > 0 && <span className="status-pill err">{t("pfErrCount", { n: errCount })}</span>}
+            {warnCount > 0 && <span className="status-pill warn">{t("pfWarnCount", { n: warnCount })}</span>}
+            <span className="status-pill ok">{t("pfPassCount", { n: okCount })}</span>
           </div>
-          <div style={{ display: "flex", gap: 6, fontSize: 11 }}>
-            <span style={{ color: "#16a34a", fontWeight: 600 }}>✓ {okCount}</span>
-            <span style={{ color: "#d97706", fontWeight: 600 }}>⚠ {warnCount}</span>
-            <span style={{ color: "#e03e3e", fontWeight: 600 }}>✕ {errCount}</span>
-          </div>
-        </div>
 
-        {allFlatLocs.length > 0 && (
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 12 }}>
-            <span>
-              {lang === "zh" ? `共 ${allFlatLocs.length} 处可定位问题` : `${allFlatLocs.length} locatable issue(s)`}
-            </span>
-            <div style={{ display: "flex", gap: 4 }}>
-              <button type="button" className="ghost-btn" style={{ height: 26 }} onClick={() => stepIssue(-1)}>
-                {lang === "zh" ? "上一处" : "Prev"}
+          {flatSteps.length > 0 && (
+            <div id="pfNavGroup" className="soft-pills" style={{ marginLeft: 4 }}>
+              <button id="pfPrevIssueBtn" className="soft-pill" type="button" onClick={() => stepIssue(-1)}>
+                <ChevronLeft size={13} />
+                <span>{t("pfPrevBtn")}</span>
               </button>
-              <button type="button" className="ghost-btn" style={{ height: 26 }} onClick={() => stepIssue(1)}>
-                {lang === "zh" ? "下一处" : "Next"}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {auditItems.map((it) => {
-          const uniquePages = Array.from(new Set(it.locs.map((l) => l.slotIdx)));
-          return (
-            <div
-              key={it.id}
-              style={{
-                padding: 12,
-                borderRadius: 10,
-                border: "1px solid var(--border)",
-                background: "var(--surface)",
-                display: "flex",
-                flexDirection: "column",
-                gap: 6
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600 }}>
-                {it.status === "ok" ? (
-                  <CheckCircle2 size={15} color="#16a34a" />
-                ) : it.status === "err" ? (
-                  <XCircle size={15} color="#e03e3e" />
-                ) : (
-                  <AlertTriangle size={15} color="#d97706" />
-                )}
-                <span>{it.title}</span>
-              </div>
-              <div style={{ fontSize: 12, opacity: 0.78, lineHeight: 1.5 }}>{it.detail}</div>
-              {(uniquePages.length > 0 || it.canFixK100) && (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 2 }}>
-                  {uniquePages.slice(0, 8).map((sIdx) => (
-                    <button
-                      key={sIdx}
-                      type="button"
-                      className="ghost-btn"
-                      style={{ height: 24, padding: "0 8px", fontSize: 11 }}
-                      onClick={() => {
-                        const first = it.locs.find((l) => l.slotIdx === sIdx);
-                        if (first) jumpToLoc(first, it.locs);
-                      }}
-                    >
-                      <Crosshair size={11} />
-                      <span>P{sIdx + 1}</span>
-                    </button>
-                  ))}
-                  {it.canFixK100 && (
-                    <button
-                      type="button"
-                      className="primary-btn"
-                      style={{ height: 24, padding: "0 10px", fontSize: 11 }}
-                      disabled={fixing}
-                      onClick={handleOneClickK100}
-                    >
-                      <Wrench size={11} />
-                      <span>{lang === "zh" ? "一键转纯黑 K100" : "Fix Pure K100"}</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      <div
-        className="stage-viewport"
-        style={{ flex: 1, overflow: "auto", padding: 24, display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={focusSlotIdx <= 0}
-            onClick={() => {
-              setFocusSlotIdx((i) => Math.max(0, i - 1));
-              setActiveLocs([]);
-            }}
-          >
-            ←
-          </button>
-          <span>
-            P{focusSlotIdx + 1} / {pages.length}
-          </span>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={focusSlotIdx >= pages.length - 1}
-            onClick={() => {
-              setFocusSlotIdx((i) => Math.min(pages.length - 1, i + 1));
-              setActiveLocs([]);
-            }}
-          >
-            →
-          </button>
-        </div>
-
-        <div style={{ position: "relative", display: "inline-block", maxWidth: "100%" }}>
-          <canvas
-            ref={canvasRef}
-            style={{
-              maxWidth: "100%",
-              maxHeight: "78vh",
-              width: "auto",
-              height: "auto",
-              display: "block",
-              borderRadius: 6,
-              boxShadow: "0 10px 30px rgba(0,0,0,0.18)",
-              background: "#ffffff"
-            }}
-          />
-
-          {/* Pulsing Red Spotlight Overlays */}
-          {activeLocs
-            .filter((l) => l.slotIdx === focusSlotIdx)
-            .map((loc, idx) => (
-              <div
-                key={idx}
-                className="pf-highlight-box"
+              <span
+                id="pfIssueCounter"
                 style={{
-                  position: "absolute",
-                  left: `${loc.u * 100}%`,
-                  top: `${loc.v * 100}%`,
-                  width: `${Math.max(2, loc.uw * 100)}%`,
-                  height: `${Math.max(2, loc.vh * 100)}%`,
-                  border: "2.5px solid #e03e3e",
-                  background: "rgba(224, 62, 62, 0.16)",
-                  borderRadius: 4,
-                  boxShadow: "0 0 0 4px rgba(224,62,62,0.22)",
-                  pointerEvents: "none"
+                  fontSize: 12,
+                  fontWeight: 600,
+                  padding: "0 8px",
+                  color: "var(--text-1)",
+                  fontVariantNumeric: "tabular-nums"
                 }}
               >
-                <span
-                  style={{
-                    position: "absolute",
-                    top: -20,
-                    left: 0,
-                    background: "#e03e3e",
-                    color: "#fff",
-                    fontSize: 10,
-                    fontWeight: 600,
-                    padding: "1px 6px",
-                    borderRadius: 4,
-                    whiteSpace: "nowrap"
-                  }}
-                >
-                  {loc.label}
-                </span>
-              </div>
-            ))}
+                {dispStepIdx} / {flatSteps.length}
+              </span>
+              <button id="pfNextIssueBtn" className="soft-pill" type="button" onClick={() => stepIssue(1)}>
+                <span>{t("pfNextBtn")}</span>
+                <ChevronRight size={13} />
+              </button>
+            </div>
+          )}
         </div>
+
+        <div className="strip-right" style={{ gap: 7 }}>
+          <span
+            id="dimSummaryText"
+            className="dim-summary-txt"
+            style={{ cursor: "pointer" }}
+            title="Ctrl+D"
+            onClick={() => setInfoModalOpen(true)}
+          >
+            {Math.round(pageWPt * PT_TO_MM)}×{Math.round(pageHPt * PT_TO_MM)}mm · {pages.length}
+            {lang === "zh" ? "页" : "P"}
+          </span>
+          <button id="openFlipbookBtn" type="button" className="ghost-btn active" onClick={openFlipbook}>
+            <BookOpen size={14} />
+            <span>{t("playFlipbookBtn")}</span>
+          </button>
+          <button id="docInfoBtn" type="button" className="ghost-btn" title="Ctrl+D" onClick={() => setInfoModalOpen(true)}>
+            <Info size={14} />
+            <span>{t("docInfoBtn")}</span>
+          </button>
+          <button type="button" className="primary-btn" disabled={fixing} onClick={handleOneClickK100}>
+            <Wrench size={14} />
+            <span>{lang === "zh" ? "导出纯黑 K100" : "Export K100"}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Body: Left Preview Stage + Resizable Splitter + Right Preflight Drawer (v2.1.7 Layout) */}
+      <div className="workspace-body" style={{ flex: 1, minHeight: 0 }}>
+        <div
+          style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, position: "relative" }}
+        >
+          <div
+            ref={viewportRef}
+            id="stageViewport"
+            className="stage-viewport"
+            onWheel={(ev) => {
+              if (!ev.ctrlKey && !ev.metaKey) return;
+              ev.preventDefault();
+              setZoom((z) => Math.max(0.5, Math.min(2.4, Number((z + (ev.deltaY < 0 ? 0.12 : -0.12)).toFixed(2)))));
+            }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, margin: "auto" }}>
+              <div
+                id="spreadViewContainer"
+                className="paper-frame"
+                style={{
+                  position: "relative",
+                  display: "inline-block",
+                  width: `${stageCssW}px`,
+                  maxWidth: "none"
+                }}
+              >
+                <canvas ref={canvasRef} style={{ width: "100%", height: "auto", display: "block" }} />
+
+                {visibleHighlights.length > 0 && (
+                  <div id="pfHighlightOverlay" className="overlay-layer">
+                    {visibleHighlights.map((loc, idx) => (
+                      <div
+                        key={idx}
+                        className={`pf-highlight-box${loc.isPerimeter ? " perimeter" : ""}`}
+                        style={{
+                          left: `${loc.u * 100}%`,
+                          top: `${loc.v * 100}%`,
+                          width: `${Math.max(3, loc.uw * 100)}%`,
+                          height: `${Math.max(2, loc.vh * 100)}%`
+                        }}
+                      >
+                        <svg className="pf-highlight-svg" aria-hidden="true">
+                          <rect
+                            className="pf-highlight-rect"
+                            x="1"
+                            y="1"
+                            rx={loc.isPerimeter ? 0 : 2}
+                          />
+                        </svg>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="floating-pager" style={{ bottom: 16 }}>
+            <button
+              type="button"
+              className="pager-btn"
+              disabled={safeSlotIdx <= 0}
+              onClick={() => {
+                setFocusSlotIdx(Math.max(0, safeSlotIdx - 1));
+                setActiveLocs([]);
+              }}
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <span className="pager-text">
+              {safeSlotIdx + 1} / {pages.length}
+            </span>
+            <button
+              type="button"
+              className="pager-btn"
+              disabled={safeSlotIdx >= pages.length - 1}
+              onClick={() => {
+                setFocusSlotIdx(Math.min(pages.length - 1, safeSlotIdx + 1));
+                setActiveLocs([]);
+              }}
+            >
+              <ChevronRight size={14} />
+            </button>
+            <button
+              type="button"
+              className="pager-btn"
+              onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.12).toFixed(2))))}
+            >
+              <Minus size={13} />
+            </button>
+            <button
+              type="button"
+              className="pager-btn"
+              style={{ width: "auto", padding: "0 6px", fontSize: 12 }}
+              onClick={() => setZoom(1.0)}
+            >
+              {zoom === 1 ? (lang === "zh" ? "适应" : "Fit") : `${Math.round(zoom * 100)}%`}
+            </button>
+            <button
+              type="button"
+              className="pager-btn"
+              onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.12).toFixed(2))))}
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+        </div>
+
+        <div
+          id="rightSplitter"
+          className="col-splitter"
+          title="Drag to resize · Double-click to reset"
+          onDoubleClick={() => setRightWidth(340)}
+          onPointerDown={handleRightSplitterDown}
+        />
+
+        <aside
+          ref={drawerRef}
+          id="preflightDrawer"
+          className="preflight-drawer"
+          style={{ width: rightWidth, flex: `0 0 ${rightWidth}px` }}
+        >
+          {auditItems.map((it, cardIdx) => {
+            const hasLocs = it.locations.length > 0;
+            const uniqueSlots = Array.from(new Set(it.locations.map((l) => l.slotIdx))).sort((a, b) => a - b);
+            const isCardSel = selectedCardIdx === cardIdx;
+
+            return (
+              <div
+                key={it.id}
+                data-pf-idx={cardIdx}
+                className={`pf-card${hasLocs ? " clickable" : ""}${isCardSel ? " selected" : ""}`}
+                onClick={hasLocs ? () => jumpToIssue(cardIdx, it.locations, it.locations[0].slotIdx) : undefined}
+              >
+                <div className="pf-card-head">
+                  <span className={`pf-icon ${it.status}`} style={{ display: "inline-flex" }}>
+                    {it.status === "ok" ? (
+                      <CheckCircle2 size={16} />
+                    ) : it.status === "err" ? (
+                      <XCircle size={16} />
+                    ) : (
+                      <AlertTriangle size={16} />
+                    )}
+                  </span>
+                  <div className="pf-card-title">{it.title}</div>
+                </div>
+
+                <div className="pf-card-desc">{it.desc}</div>
+
+                {(hasLocs || it.fixAction) && (
+                  <div className="pf-jump-row">
+                    {uniqueSlots.slice(0, 12).map((sIdx) => {
+                      const isCur = isCardSel && safeSlotIdx === sIdx && activeLocs.length > 0;
+                      return (
+                        <button
+                          key={sIdx}
+                          type="button"
+                          className={`pf-jump-chip${isCur ? " active" : ""}`}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            jumpToIssue(cardIdx, it.locations, sIdx);
+                          }}
+                        >
+                          <Crosshair size={11} />
+                          <span>{t("pfLocatePage", { p: sIdx + 1 })}</span>
+                        </button>
+                      );
+                    })}
+
+                    {it.fixAction === "exportK100" && (
+                      <button
+                        type="button"
+                        className="pf-jump-chip"
+                        disabled={fixing}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          void handleOneClickK100();
+                        }}
+                      >
+                        <Wrench size={11} />
+                        <span>{t("pfFixK100Btn")}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </aside>
       </div>
     </div>
   );

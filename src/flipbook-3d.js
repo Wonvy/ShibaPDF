@@ -31,6 +31,7 @@ window.ShibaFlipbook = (function () {
   let getSlotsInfoFn = null;
   let tFn = (k) => k;
   let audioCtx = null;
+  let boundModalEl = null;
 
   const SCENE_DEFAULTS = {
     studio3d: { pitch: 25, yaw: -7, zoom: 1.0 },
@@ -565,7 +566,8 @@ window.ShibaFlipbook = (function () {
     if (opts.t) tFn = opts.t;
 
     const d = dom();
-    if (!d.modal) return;
+    if (!d.modal || boundModalEl === d.modal) return;
+    boundModalEl = d.modal;
 
     d.closeBtn.addEventListener("click", close);
     d.prevBtn.addEventListener("click", () => { stopAutoPlay(); flipPrev(); });

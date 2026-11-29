@@ -47,6 +47,7 @@ interface WorkspaceState {
   sourceDocs: Map<string, SourceDocEntry>;
   docOrder: string[];
   pages: PageSlot[];
+  annotations: any[];
   activeSlotIdx: number;
   previewSlotIdx: number;
   lastClickedOrgIdx: number;
@@ -78,6 +79,7 @@ interface WorkspaceState {
   getSlotPreviewCanvas: (slotIdx: number) => Promise<HTMLCanvasElement | null>;
   buildWorkspacePdfBytes: (slotsOverride?: PageSlot[]) => Promise<Uint8Array>;
   updateSlotEdits: (slotIdx: number, patch: Partial<Pick<PageSlot, "edits" | "imgEdits">>) => void;
+  setAnnotations: (updater: any[] | ((prev: any[]) => any[])) => void;
   extractSelectedPdf: () => Promise<void>;
   exportAllMergedPdf: () => Promise<void>;
   exportSelectedImages: (format?: "png" | "jpg", dpi?: number) => Promise<void>;
@@ -138,7 +140,7 @@ function scheduleMetaPersist(get: () => WorkspaceState) {
       savedAt: Date.now(),
       docOrder: s.docOrder,
       pages: s.pages,
-      annotations: []
+      annotations: s.annotations
     });
   }, 450);
 }
@@ -178,6 +180,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     sourceDocs: new Map(),
     docOrder: [],
     pages: [],
+    annotations: [],
     activeSlotIdx: 0,
     previewSlotIdx: 0,
     lastClickedOrgIdx: -1,
@@ -258,10 +261,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         }
         const validOrder = meta.docOrder.filter((id) => docMap.has(id));
         const validPages = (meta.pages as PageSlot[]).filter((p) => docMap.has(p.docId));
+        for (const p of validPages) {
+          const m = /^slot_(\d+)$/.exec(String(p.uid || ""));
+          if (m) uidSeq = Math.max(uidSeq, parseInt(m[1], 10) + 1);
+        }
         set({
           sourceDocs: docMap,
           docOrder: validOrder,
           pages: validPages,
+          annotations: Array.isArray(meta.annotations) ? meta.annotations : [],
           previewSlotIdx: 0,
           bootRestored: true
         });
@@ -307,6 +315,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         sourceDocs: new Map(),
         docOrder: [],
         pages: [],
+        annotations: [],
         activeSlotIdx: 0,
         previewSlotIdx: 0,
         lastClickedOrgIdx: -1,
@@ -474,6 +483,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       pushUndoSnapshot();
       const next = s.pages.map((p, i) => (i === slotIdx ? { ...p, ...patch } : p));
       set({ pages: next });
+      scheduleMetaPersist(get);
+    },
+
+    setAnnotations: (updater) => {
+      const s = get();
+      const next = typeof updater === "function" ? updater(s.annotations) : updater;
+      set({ annotations: next });
       scheduleMetaPersist(get);
     },
 

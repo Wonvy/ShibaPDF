@@ -15,6 +15,7 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
     railWidth,
     rightWidth,
     mobileRailOpen,
+    rightStatus,
     setRailWidth,
     setMobileRailOpen,
     lang
@@ -118,6 +119,27 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
 
         {children}
 
+        <footer id="rightStatusBar" className="right-status-bar">
+          <div className="right-status-left">
+            <span
+              id="rightStatusBadge"
+              className={`right-status-badge${
+                rightStatus.badgeKind && rightStatus.badgeKind !== "default"
+                  ? ` ${rightStatus.badgeKind}`
+                  : ""
+              }`}
+            >
+              {rightStatus.badge || (lang === "zh" ? "就绪" : "Ready")}
+            </span>
+            <span id="rightStatusMain" className="right-status-main">
+              {rightStatus.main}
+            </span>
+          </div>
+          <div id="rightStatusMeta" className="right-status-meta">
+            {rightStatus.meta}
+          </div>
+        </footer>
+
         {busy && (
           <div
             style={{
@@ -128,9 +150,11 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
               zIndex: 9500,
               padding: "9px 16px",
               borderRadius: 999,
-              background: "var(--surface)",
-              border: "1px solid var(--border)",
-              boxShadow: "0 8px 24px rgba(0,0,0,0.16)",
+              background: "var(--glass-bg)",
+              backdropFilter: "blur(12px)",
+              WebkitBackdropFilter: "blur(12px)",
+              border: "none",
+              boxShadow: "var(--shadow-float)",
               fontSize: 13,
               fontWeight: 500
             }}
@@ -146,8 +170,8 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
             position: "fixed",
             inset: 0,
             zIndex: 9800,
-            background: "rgba(37, 99, 235, 0.14)",
-            backdropFilter: "blur(3px)",
+            background: "var(--accent-soft)",
+            backdropFilter: "blur(4px)",
             display: "grid",
             placeItems: "center",
             pointerEvents: "none"
@@ -156,10 +180,11 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
           <div
             style={{
               padding: "24px 36px",
-              borderRadius: 16,
-              background: "var(--surface)",
-              border: "2px dashed var(--accent, #2563eb)",
-              fontSize: 16,
+              borderRadius: 14,
+              background: "var(--bg-surface)",
+              border: "none",
+              boxShadow: "var(--shadow-popover)",
+              fontSize: 15,
               fontWeight: 600
             }}
           >

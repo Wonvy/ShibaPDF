@@ -42,7 +42,15 @@ export function PdfInfoModal() {
               <select
                 value={targetDocId}
                 onChange={(e) => setTargetDocId(e.target.value)}
-                style={{ fontSize: 12, padding: "2px 6px", borderRadius: 6 }}
+                style={{
+                  fontSize: 12,
+                  padding: "4px 8px",
+                  borderRadius: 7,
+                  border: "none",
+                  background: "var(--bg-rail)",
+                  color: "var(--text-1)",
+                  outline: "none"
+                }}
               >
                 <option value="__all__">{t("infoAllDocsOpt", { n: docOrder.length })}</option>
                 {docOrder.map((id) => {
@@ -120,9 +128,8 @@ export function PdfInfoModal() {
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "center",
-                      padding: "6px 10px",
-                      borderRadius: 8,
-                      border: "1px solid var(--border)"
+                      padding: "8px 4px",
+                      borderBottom: "1px solid var(--divider-whisper)"
                     }}
                   >
                     <div>

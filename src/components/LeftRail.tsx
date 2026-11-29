@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  BookOpen,
   ChevronDown,
   Contrast,
   FileLock2,
@@ -11,6 +12,7 @@ import {
   Languages,
   Layers,
   LayoutGrid,
+  List,
   Minimize2,
   Moon,
   PenLine,
@@ -25,8 +27,9 @@ import {
   Trash2,
   Upload
 } from "lucide-react";
-import { useUiStore } from "@/store/useUiStore";
+import { useUiStore, type Theme } from "@/store/useUiStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { buildAggregatedPreflightItems } from "@/core/preflight-audit";
 import { isTauriDesktop, openFilesWithPicker } from "@/platform/files";
 import { checkDesktopUpdate, type AvailableDesktopUpdate } from "@/platform/updater";
 import { BrandLogo } from "./BrandLogo";
@@ -40,20 +43,35 @@ export function LeftRail() {
     pagesSub,
     prepressSub,
     convertSub,
+    navSubLayout,
     mobileRailOpen,
     t,
     toggleLang,
-    toggleTheme,
+    setTheme,
     toggleGroup,
     setPillar,
     setPagesSub,
     setPrepressSub,
     setConvertSub,
+    setNavSubLayout,
     setInfoModalOpen,
     pushToast
   } = useUiStore();
 
   const { docOrder, sourceDocs, pages, loadPdfFiles, removeDoc, clearAll } = useWorkspaceStore();
+
+  const preflightBadge = React.useMemo(() => {
+    if (!pages.length || !docOrder.length) return { visible: false, count: 0, status: "ok" as "ok" | "warn" | "err" };
+    const items = buildAggregatedPreflightItems(docOrder, sourceDocs, pages, t);
+    const errCount = items.filter((i) => i.status === "err").length;
+    const warnCount = items.filter((i) => i.status === "warn").length;
+    const count = errCount + warnCount;
+    return {
+      visible: true,
+      count,
+      status: (count === 0 ? "ok" : errCount > 0 ? "err" : "warn") as "ok" | "warn" | "err"
+    };
+  }, [pages, docOrder, sourceDocs, t]);
   const [availUpdate, setAvailUpdate] = useState<AvailableDesktopUpdate | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatePct, setUpdatePct] = useState<number | null>(null);
@@ -118,22 +136,91 @@ export function LeftRail() {
     <aside id="leftRail" className={`left-rail${mobileRailOpen ? " mobile-open" : ""}`}>
       <header className="rail-header">
         <div className="brand-mark">
-          <BrandLogo size={22} />
+          <BrandLogo size={20} />
           <span>ShibaPDF</span>
-          <span className="version-pill">v{__APP_VERSION__}</span>
         </div>
         <div className="header-mini-btns">
-          <button className="ghost-btn" type="button" title="Switch Language" onClick={toggleLang}>
-            <Languages size={14} />
+          <div
+            className="theme-segmented"
+            role="radiogroup"
+            aria-label={lang === "zh" ? "切换主题风格" : "Theme Mode"}
+          >
+            {(
+              [
+                {
+                  id: "dark",
+                  icon: <Moon size={12} />,
+                  title: lang === "zh" ? "深邃暗色 (Dark)" : "Dark Theme"
+                },
+                {
+                  id: "light",
+                  icon: <Sun size={12} />,
+                  title: lang === "zh" ? "极简浅白 (Light)" : "Light Theme"
+                },
+                {
+                  id: "paper",
+                  icon: <BookOpen size={12} />,
+                  title: lang === "zh" ? "温暖纸感 (Paper)" : "Paper Theme"
+                }
+              ] as { id: Theme; icon: React.ReactNode; title: string }[]
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="radio"
+                aria-checked={theme === item.id}
+                className={`theme-seg-btn${theme === item.id ? " active" : ""}`}
+                title={item.title}
+                onClick={() => setTheme(item.id)}
+              >
+                {item.icon}
+              </button>
+            ))}
+          </div>
+          <button
+            className="ghost-btn"
+            style={{ padding: "0 6px", height: 26 }}
+            type="button"
+            title={lang === "zh" ? "切换语言" : "Switch Language"}
+            onClick={toggleLang}
+          >
+            <Languages size={13} />
             <span>{lang === "zh" ? "EN" : "中"}</span>
-          </button>
-          <button className="ghost-btn icon-only-btn" type="button" title="Toggle Theme" onClick={toggleTheme}>
-            {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
           </button>
         </div>
       </header>
 
-      <nav className="rail-tools" aria-label="PDF Studio Navigation">
+      <nav className={`rail-tools${navSubLayout === "grid" ? " sub-grid-view" : ""}`} aria-label="PDF Studio Navigation">
+        <div className="rail-tools-head">
+          <span className="rail-tools-label">{lang === "zh" ? "功能视图" : "Menu Layout"}</span>
+          <div
+            className="rail-view-toggle"
+            role="radiogroup"
+            aria-label={lang === "zh" ? "二级菜单布局" : "Submenu Layout"}
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={navSubLayout === "list"}
+              className={`rail-view-btn${navSubLayout === "list" ? " active" : ""}`}
+              title={lang === "zh" ? "列表视图" : "List view"}
+              onClick={() => setNavSubLayout("list")}
+            >
+              <List size={12} />
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={navSubLayout === "grid"}
+              className={`rail-view-btn${navSubLayout === "grid" ? " active" : ""}`}
+              title={lang === "zh" ? "卡片视图 (一行两个)" : "Card view (2 per row)"}
+              onClick={() => setNavSubLayout("grid")}
+            >
+              <LayoutGrid size={12} />
+            </button>
+          </div>
+        </div>
+
         {/* Group 1: Pages & Edit */}
         <div className={`rail-group${openGroups.pages ? " open" : ""}`}>
           <button
@@ -242,6 +329,11 @@ export function LeftRail() {
           <span className="tool-btn-copy">
             <span className="tool-btn-title-row">
               <span className="tool-btn-title">{t("pillarPreflight")}</span>
+              {preflightBadge.visible && (
+                <span className={`status-pill ${preflightBadge.status}`}>
+                  {preflightBadge.count === 0 ? "✓" : preflightBadge.count}
+                </span>
+              )}
             </span>
             <span className="tool-btn-desc">{t("pillarPreflightSub")}</span>
           </span>
@@ -304,26 +396,26 @@ export function LeftRail() {
               <div style={{ display: "flex", gap: 4 }}>
                 <button
                   className="ghost-btn"
-                  style={{ height: 22, padding: "0 6px", fontSize: 11 }}
+                  style={{ height: 24, padding: "0 6px", fontSize: 12 }}
                   type="button"
                   title="Ctrl+D"
                   onClick={() => setInfoModalOpen(true)}
                 >
-                  <Info size={11} />
+                  <Info size={12} />
                   <span>{t("docInfoShort")}</span>
                 </button>
                 <button
                   className="ghost-btn"
-                  style={{ height: 22, padding: "0 6px", fontSize: 11 }}
+                  style={{ height: 24, padding: "0 6px", fontSize: 12 }}
                   type="button"
                   onClick={handleOpenFiles}
                 >
-                  <Plus size={11} />
+                  <Plus size={12} />
                   <span>{t("addBtn")}</span>
                 </button>
                 <button
                   className="ghost-btn"
-                  style={{ height: 22, padding: "0 6px", fontSize: 11 }}
+                  style={{ height: 24, padding: "0 6px", fontSize: 12 }}
                   type="button"
                   onClick={clearAll}
                 >
@@ -336,15 +428,15 @@ export function LeftRail() {
                 const doc = sourceDocs.get(docId);
                 if (!doc) return null;
                 return (
-                  <div key={docId} className="rail-file-row">
-                    <div className="rail-file-left" title={doc.name}>
+                  <div key={docId} className="file-row">
+                    <div className="file-row-left" title={doc.name}>
                       <FileText size={13} />
-                      <span className="rail-file-name">{doc.name}</span>
-                      <span className="rail-file-meta">{doc.origPages.length}P</span>
+                      <span className="file-row-name">{doc.name}</span>
+                      <span style={{ fontSize: 12, opacity: 0.65, flexShrink: 0 }}>{doc.origPages.length}P</span>
                     </div>
                     <button
                       type="button"
-                      className="rail-file-del"
+                      className="del-icon-btn"
                       title="Remove"
                       onClick={() => removeDoc(docId)}
                     >
@@ -423,6 +515,7 @@ export function LeftRail() {
           title="GitHub · Wonvy/ShibaPDF"
         >
           <span>Wonvy</span>
+          <span className="version-pill">v{__APP_VERSION__}</span>
         </a>
         <span className="left-status-info">
           <span className="status-dot" />

@@ -1,18 +1,21 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
   Circle,
-  Download,
+  Eraser,
   FileText,
   Hand,
+  Image as ImageIcon,
+  Info,
   MessageSquarePlus,
+  Minus,
   MousePointer2,
   MoveUpRight,
   Pencil,
+  Plus,
   Square,
   Trash2,
-  Undo2,
-  ZoomIn,
-  ZoomOut
+  Undo2
 } from "lucide-react";
 import { PDFLib } from "@/core/pdf-runtime";
 import { ShibaAnnotate } from "@/core/engines";
@@ -22,24 +25,148 @@ import { useWorkspaceStore, type PageSlot } from "@/store/useWorkspaceStore";
 
 type AnnTool = "pan" | "select" | "rect" | "ellipse" | "arrow" | "pen" | "note";
 
+const ANN_COLOR_PRESETS = [
+  { hex: "#e03e3e", label: "Red" },
+  { hex: "#f59e0b", label: "Amber" },
+  { hex: "#2383e2", label: "Blue" },
+  { hex: "#10b981", label: "Green" }
+];
+
+function CalloutNoteCard({
+  ann,
+  isSelected,
+  scale,
+  onSelect,
+  onChangeText,
+  onMove,
+  onDelete
+}: {
+  ann: any;
+  isSelected: boolean;
+  scale: number;
+  onSelect: () => void;
+  onChangeText: (text: string) => void;
+  onMove: (dx: number, dy: number) => void;
+  onDelete: () => void;
+}) {
+  const textRef = useRef<HTMLDivElement | null>(null);
+  const dragCardRef = useRef<{ lastX: number; lastY: number } | null>(null);
+
+  useEffect(() => {
+    const el = textRef.current;
+    if (!el) return;
+    if (document.activeElement !== el && el.innerText !== (ann.text || "")) {
+      el.innerText = ann.text || "";
+    }
+    if (ann._autoFocus) {
+      delete ann._autoFocus;
+      requestAnimationFrame(() => {
+        el.focus();
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        } catch {
+          // ignore
+        }
+      });
+    }
+  }, [ann]);
+
+  return (
+    <div
+      className={`ann-callout-card${isSelected ? " selected" : ""}`}
+      style={{
+        left: `${ann.x}px`,
+        top: `${ann.y}px`,
+        borderLeftColor: ann.color || "#e03e3e"
+      }}
+      onPointerDown={(ev) => {
+        ev.stopPropagation();
+        onSelect();
+        ev.currentTarget.setPointerCapture(ev.pointerId);
+        dragCardRef.current = { lastX: ev.clientX, lastY: ev.clientY };
+      }}
+      onPointerMove={(ev) => {
+        const d = dragCardRef.current;
+        if (!d) return;
+        const dx = (ev.clientX - d.lastX) / Math.max(0.1, scale);
+        const dy = (ev.clientY - d.lastY) / Math.max(0.1, scale);
+        d.lastX = ev.clientX;
+        d.lastY = ev.clientY;
+        onMove(dx, dy);
+      }}
+      onPointerUp={() => {
+        dragCardRef.current = null;
+      }}
+      onPointerCancel={() => {
+        dragCardRef.current = null;
+      }}
+    >
+      <div
+        ref={textRef}
+        className="ann-callout-text"
+        contentEditable
+        suppressContentEditableWarning
+        spellCheck={false}
+        onPointerDown={(ev) => {
+          ev.stopPropagation();
+          onSelect();
+        }}
+        onInput={(ev) => {
+          onChangeText(ev.currentTarget.innerText.replace(/\r\n/g, "\n"));
+        }}
+        onKeyDown={(ev) => {
+          if (ev.key === "Escape") {
+            (ev.currentTarget as HTMLElement).blur();
+          }
+        }}
+      />
+      <button
+        type="button"
+        className="ann-callout-del"
+        title="Delete"
+        onPointerDown={(ev) => ev.stopPropagation()}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          onDelete();
+        }}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
 export function AnnotateBoardView() {
-  const { lang, pushToast, t } = useUiStore();
-  const { pages, sourceDocs, docOrder, getSlotPreviewCanvas, buildWorkspacePdfBytes } = useWorkspaceStore();
+  const { lang, theme, pushToast, t, openFlipbook, setInfoModalOpen, setRightStatus } = useUiStore();
+  const { pages, sourceDocs, docOrder, annotations, setAnnotations, getSlotPreviewCanvas, buildWorkspacePdfBytes } =
+    useWorkspaceStore();
 
   const [tool, setTool] = useState<AnnTool>("rect");
+  const [spacePan, setSpacePan] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
   const [color, setColor] = useState("#e03e3e");
   const [strokeW, setStrokeW] = useState(3.5);
-  const [annotations, setAnnotations] = useState<any[]>([]);
+  const [annUndoStack, setAnnUndoStack] = useState<any[][]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [editingNote, setEditingNote] = useState<{ id?: string; x: number; y: number; text: string } | null>(null);
   const [scale, setScale] = useState(0.75);
   const [pan, setPan] = useState({ x: 36, y: 28 });
   const [exporting, setExporting] = useState(false);
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef<any | null>(null);
   const panStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
-  const moveAnnRef = useRef<{ id: string; lastX: number; lastY: number } | null>(null);
+  const moveAnnRef = useRef<{ id: string; lastX: number; lastY: number; snapshotPushed: boolean } | null>(null);
+  const didInitialFitRef = useRef(false);
+
+  const pushAnnUndo = useCallback(() => {
+    setAnnUndoStack((st) => [...st.slice(-24), structuredClone(annotations)]);
+  }, [annotations]);
 
   const layout = useMemo(() => {
     if (!pages.length || !ShibaAnnotate?.computeBoardLayout) return { boardW: 900, boardH: 600, placements: [] };
@@ -55,84 +182,217 @@ export function AnnotateBoardView() {
     });
   }, [pages, sourceDocs]);
 
-  const redrawBoard = async (draftAnn?: any) => {
-    const cv = canvasRef.current;
-    if (!cv) return;
-    cv.width = layout.boardW;
-    cv.height = layout.boardH;
-    const ctx = cv.getContext("2d")!;
-    ctx.fillStyle = "#e8e8e6";
-    ctx.fillRect(0, 0, cv.width, cv.height);
-
-    for (const pl of layout.placements) {
-      const pageCv = await getSlotPreviewCanvas(pl.slotIdx);
-      if (pageCv) {
-        ctx.save();
-        ctx.shadowColor = "rgba(0,0,0,0.16)";
-        ctx.shadowBlur = 14;
-        ctx.drawImage(pageCv, pl.x, pl.y, pl.w, pl.h);
-        ctx.restore();
-      }
-    }
-
-    const all = draftAnn ? [...annotations, draftAnn] : annotations;
-    all.forEach((ann) => {
-      ShibaAnnotate.drawSingleAnnotationOnCtx(ctx, ann, ann.id === selectedId);
+  const fitBoard = useCallback(() => {
+    const wrap = wrapRef.current;
+    if (!wrap || !layout.boardW || !layout.boardH) return;
+    const vw = Math.max(240, wrap.clientWidth - 40);
+    const vh = Math.max(240, wrap.clientHeight - 40);
+    const fitSc = Math.max(0.25, Math.min(1.25, Math.min(vw / layout.boardW, vh / layout.boardH)));
+    setScale(Number(fitSc.toFixed(2)));
+    setPan({
+      x: Math.round((wrap.clientWidth - layout.boardW * fitSc) / 2),
+      y: Math.max(20, Math.round((wrap.clientHeight - layout.boardH * fitSc) / 2))
     });
-  };
+  }, [layout.boardW, layout.boardH]);
 
   useEffect(() => {
-    void redrawBoard();
-  }, [layout, annotations, selectedId]);
+    if (!didInitialFitRef.current && layout.placements.length) {
+      didInitialFitRef.current = true;
+      fitBoard();
+    }
+  }, [layout.placements.length, fitBoard]);
 
-  const getBoardCoords = (ev: React.PointerEvent<HTMLCanvasElement>) => {
-    const cv = canvasRef.current!;
+  // Draw Base PDF Board (shadows + pages + P1..Pn labels)
+  useEffect(() => {
+    const cv = baseCanvasRef.current;
+    if (!cv) return;
+    let cancelled = false;
+    void (async () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      cv.width = Math.max(1, Math.round(layout.boardW * dpr));
+      cv.height = Math.max(1, Math.round(layout.boardH * dpr));
+      const ctx = cv.getContext("2d")!;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, layout.boardW, layout.boardH);
+
+      for (const pl of layout.placements) {
+        if (cancelled) return;
+        ctx.save();
+        ctx.shadowColor = "rgba(15,15,15,0.14)";
+        ctx.shadowBlur = 22;
+        ctx.shadowOffsetY = 6;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+        ctx.restore();
+
+        const pageCv = await getSlotPreviewCanvas(pl.slotIdx);
+        if (cancelled) return;
+        if (pageCv) {
+          ctx.drawImage(pageCv, pl.x, pl.y, pl.w, pl.h);
+        }
+
+        ctx.fillStyle = theme === "dark" ? "#9d9d9a" : "#63625e";
+        ctx.font = '600 12px -apple-system, "PingFang SC", sans-serif';
+        ctx.fillText(`P${pl.slotIdx + 1}`, pl.x, pl.y - 10);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [layout, theme, getSlotPreviewCanvas]);
+
+  const redrawShapesLayer = useCallback(
+    (draftAnn?: any) => {
+      const cv = drawCanvasRef.current;
+      if (!cv || !ShibaAnnotate?.drawSingleAnnotationOnCtx) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      cv.width = Math.max(1, Math.round(layout.boardW * dpr));
+      cv.height = Math.max(1, Math.round(layout.boardH * dpr));
+      const ctx = cv.getContext("2d")!;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, layout.boardW, layout.boardH);
+
+      const all = draftAnn ? [...annotations, draftAnn] : annotations;
+      all.forEach((ann) => {
+        if (ann.type !== "note") {
+          ShibaAnnotate.drawSingleAnnotationOnCtx(ctx, ann, ann.id === selectedId);
+        }
+      });
+    },
+    [layout.boardW, layout.boardH, annotations, selectedId]
+  );
+
+  useEffect(() => {
+    redrawShapesLayer();
+  }, [redrawShapesLayer]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const active = document.activeElement as HTMLElement | null;
+      const isEditingText = Boolean(
+        active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)
+      );
+      if (isEditingText) return;
+
+      if (e.code === "Space") {
+        e.preventDefault();
+        setSpacePan(true);
+      } else if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
+        e.preventDefault();
+        pushAnnUndo();
+        setAnnotations((prev) => prev.filter((a) => a.id !== selectedId));
+        setSelectedId(null);
+      } else if (e.key === "Escape" && selectedId) {
+        setSelectedId(null);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") setSpacePan(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [selectedId, pushAnnUndo, setAnnotations]);
+
+  useEffect(() => {
+    setRightStatus({
+      badge: t("navSubAnnotate"),
+      badgeKind: "default",
+      main: selectedId
+        ? t("stAnnSelected")
+        : lang === "zh"
+          ? `自由批注画板（共 ${annotations.length} 条批注） · 按住空格拖拽漫游 · Ctrl+滚轮缩放画布`
+          : `Freeform markup board (${annotations.length} item(s)) · Hold Space to pan · Ctrl+Wheel to zoom`,
+      meta: `${pages.length}P · ${Math.round(scale * 100)}%`
+    });
+  }, [annotations.length, selectedId, pages.length, scale, lang, t, setRightStatus]);
+
+  const getBoardCoords = (clientX: number, clientY: number) => {
+    const cv = drawCanvasRef.current!;
     const rect = cv.getBoundingClientRect();
     return {
-      x: ((ev.clientX - rect.left) / Math.max(1, rect.width)) * cv.width,
-      y: ((ev.clientY - rect.top) / Math.max(1, rect.height)) * cv.height
+      x: ((clientX - rect.left) / Math.max(1, rect.width)) * layout.boardW,
+      y: ((clientY - rect.top) / Math.max(1, rect.height)) * layout.boardH
     };
   };
 
   const handleWheel = (ev: React.WheelEvent) => {
     if (!ev.ctrlKey && !ev.metaKey) return;
     ev.preventDefault();
-    setScale((s) => Math.max(0.25, Math.min(2.2, Number((s + (ev.deltaY < 0 ? 0.1 : -0.1)).toFixed(2)))));
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
+    const nextScale = Math.max(0.2, Math.min(2.6, Number((scale * factor).toFixed(3))));
+    const ratio = nextScale / scale;
+    setPan({
+      x: mx - (mx - pan.x) * ratio,
+      y: my - (my - pan.y) * ratio
+    });
+    setScale(nextScale);
   };
 
-  const handlePointerDown = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
     ev.currentTarget.setPointerCapture(ev.pointerId);
-    if (tool === "pan" || ev.button === 1) {
+    if (tool === "pan" || spacePan || ev.button === 1) {
+      setIsPanning(true);
       panStartRef.current = { x: ev.clientX, y: ev.clientY, origX: pan.x, origY: pan.y };
       return;
     }
 
-    const pt = getBoardCoords(ev);
+    const pt = getBoardCoords(ev.clientX, ev.clientY);
 
     if (tool === "select") {
       const hit = ShibaAnnotate.hitTestShapes(annotations, pt.x, pt.y);
       setSelectedId(hit ? hit.id : null);
       if (hit) {
-        moveAnnRef.current = { id: hit.id, lastX: pt.x, lastY: pt.y };
+        moveAnnRef.current = { id: hit.id, lastX: pt.x, lastY: pt.y, snapshotPushed: false };
       }
       return;
     }
 
     if (tool === "note") {
-      setEditingNote({ x: pt.x, y: pt.y, text: "" });
+      pushAnnUndo();
+      const newNote = {
+        id: `a_${Date.now()}`,
+        type: "note",
+        x: pt.x,
+        y: pt.y,
+        text: t("annNoteDefault"),
+        color,
+        _autoFocus: true
+      };
+      setAnnotations((prev) => [...prev, newNote]);
+      setSelectedId(newNote.id);
+      setTool("select");
       return;
     }
 
+    setSelectedId(null);
     if (tool === "rect" || tool === "ellipse") {
       drawingRef.current = { id: `a_${Date.now()}`, type: tool, x: pt.x, y: pt.y, w: 0, h: 0, color, strokeW };
     } else if (tool === "arrow") {
-      drawingRef.current = { id: `a_${Date.now()}`, type: "arrow", x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y, color, strokeW };
+      drawingRef.current = {
+        id: `a_${Date.now()}`,
+        type: "arrow",
+        x1: pt.x,
+        y1: pt.y,
+        x2: pt.x,
+        y2: pt.y,
+        color,
+        strokeW
+      };
     } else if (tool === "pen") {
-      drawingRef.current = { id: `a_${Date.now()}`, type: "pen", points: [[pt.x, pt.y]], color, strokeW };
+      drawingRef.current = { id: `a_${Date.now()}`, type: "pen", pts: [[pt.x, pt.y]], color, strokeW };
     }
   };
 
-  const handlePointerMove = (ev: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (panStartRef.current) {
       const ps = panStartRef.current;
       setPan({ x: ps.origX + (ev.clientX - ps.x), y: ps.origY + (ev.clientY - ps.y) });
@@ -140,8 +400,12 @@ export function AnnotateBoardView() {
     }
 
     if (moveAnnRef.current) {
-      const pt = getBoardCoords(ev);
+      const pt = getBoardCoords(ev.clientX, ev.clientY);
       const mv = moveAnnRef.current;
+      if (!mv.snapshotPushed) {
+        pushAnnUndo();
+        mv.snapshotPushed = true;
+      }
       const dx = pt.x - mv.lastX;
       const dy = pt.y - mv.lastY;
       mv.lastX = pt.x;
@@ -159,7 +423,7 @@ export function AnnotateBoardView() {
 
     const cur = drawingRef.current;
     if (!cur) return;
-    const pt = getBoardCoords(ev);
+    const pt = getBoardCoords(ev.clientX, ev.clientY);
     if (cur.type === "rect" || cur.type === "ellipse") {
       cur.w = pt.x - cur.x;
       cur.h = pt.y - cur.y;
@@ -167,12 +431,13 @@ export function AnnotateBoardView() {
       cur.x2 = pt.x;
       cur.y2 = pt.y;
     } else if (cur.type === "pen") {
-      cur.points.push([pt.x, pt.y]);
+      cur.pts.push([pt.x, pt.y]);
     }
-    void redrawBoard(cur);
+    redrawShapesLayer(cur);
   };
 
   const handlePointerUp = () => {
+    setIsPanning(false);
     panStartRef.current = null;
     moveAnnRef.current = null;
     const cur = drawingRef.current;
@@ -187,36 +452,36 @@ export function AnnotateBoardView() {
         cur.y += cur.h;
         cur.h = -cur.h;
       }
-      if (cur.w < 4 && cur.h < 4) return;
+      if (cur.w < 4 && cur.h < 4) {
+        redrawShapesLayer();
+        return;
+      }
+    } else if (cur.type === "arrow") {
+      if (Math.hypot(cur.x2 - cur.x1, cur.y2 - cur.y1) < 6) {
+        redrawShapesLayer();
+        return;
+      }
+    } else if (cur.type === "pen" && cur.pts.length < 2) {
+      redrawShapesLayer();
+      return;
     }
+    pushAnnUndo();
     setAnnotations((prev) => [...prev, cur]);
   };
 
-  const commitEditingNote = () => {
-    if (!editingNote) return;
-    const text = editingNote.text.trim();
-    if (text) {
-      if (editingNote.id) {
-        setAnnotations((prev) => prev.map((a) => (a.id === editingNote.id ? { ...a, text } : a)));
-      } else {
-        const newNote = { id: `a_${Date.now()}`, type: "note", x: editingNote.x, y: editingNote.y, text, color };
-        setAnnotations((prev) => [...prev, newNote]);
-        setSelectedId(newNote.id);
-      }
-    }
-    setEditingNote(null);
+  const handleUndoAnn = () => {
+    if (!annUndoStack.length) return;
+    const prev = annUndoStack[annUndoStack.length - 1];
+    setAnnUndoStack((st) => st.slice(0, -1));
+    setAnnotations(prev);
+    setSelectedId(null);
   };
 
-  const handleCanvasDoubleClick = (ev: React.MouseEvent<HTMLCanvasElement>) => {
-    const cv = canvasRef.current;
-    if (!cv) return;
-    const rect = cv.getBoundingClientRect();
-    const x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * cv.width;
-    const y = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * cv.height;
-    const hit = ShibaAnnotate.hitTestShapes(annotations, x, y);
-    if (hit && hit.type === "note") {
-      setEditingNote({ id: hit.id, x: hit.x, y: hit.y, text: hit.text || "" });
-    }
+  const handleClearAnn = () => {
+    if (!annotations.length) return;
+    pushAnnUndo();
+    setAnnotations([]);
+    setSelectedId(null);
   };
 
   const stem = (sourceDocs.get(docOrder[0])?.name || "ShibaPDF").replace(/\.pdf$/i, "");
@@ -252,26 +517,28 @@ export function AnnotateBoardView() {
     }
   };
 
+  const boardCursor = isPanning || spacePan ? "panning" : tool === "pan" ? "pan" : tool === "select" ? "select" : tool === "note" ? "note" : "draw";
+
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
       <header className="top-action-strip">
-        <div className="strip-left" style={{ gap: 6, flexWrap: "wrap" }}>
+        <div id="annotateControls" className="strip-left" style={{ gap: 6, flexWrap: "nowrap" }}>
           <div className="soft-pills">
             {(
               [
-                ["pan", Hand, lang === "zh" ? "漫游" : "Pan"],
-                ["select", MousePointer2, lang === "zh" ? "选择" : "Select"],
-                ["rect", Square, lang === "zh" ? "框选" : "Rect"],
-                ["ellipse", Circle, lang === "zh" ? "圈选" : "Circle"],
-                ["arrow", MoveUpRight, lang === "zh" ? "箭头" : "Arrow"],
-                ["pen", Pencil, lang === "zh" ? "画笔" : "Pen"],
-                ["note", MessageSquarePlus, lang === "zh" ? "文字批注" : "Note"]
+                ["pan", Hand, t("annPan")],
+                ["select", MousePointer2, t("annSelect")],
+                ["rect", Square, t("annRect")],
+                ["ellipse", Circle, t("annEllipse")],
+                ["arrow", MoveUpRight, t("annArrow")],
+                ["pen", Pencil, t("annPen")],
+                ["note", MessageSquarePlus, t("annNote")]
               ] as const
             ).map(([k, Icon, lbl]) => (
               <button
                 key={k}
                 type="button"
-                className={`soft-pill${tool === k ? " active" : ""}`}
+                className={`soft-pill ann-tool-btn${tool === k ? " active" : ""}`}
                 onClick={() => setTool(k)}
               >
                 <Icon size={13} />
@@ -280,40 +547,71 @@ export function AnnotateBoardView() {
             ))}
           </div>
 
-          <input type="color" value={color} onChange={(e) => setColor(e.target.value)} />
-          <input
-            type="range"
-            min={1.5}
-            max={10}
-            step={0.5}
-            value={strokeW}
-            onChange={(e) => setStrokeW(parseFloat(e.target.value))}
-            style={{ width: 64 }}
-          />
+          <div className="ann-color-row">
+            {ANN_COLOR_PRESETS.map((c) => (
+              <button
+                key={c.hex}
+                type="button"
+                className={`ann-color-dot${color.toLowerCase() === c.hex ? " active" : ""}`}
+                style={{ background: c.hex }}
+                title={c.label}
+                onClick={() => setColor(c.hex)}
+              />
+            ))}
+            <input
+              id="annColorInput"
+              className="fmt-color-input"
+              type="color"
+              value={color}
+              title="Custom Color"
+              onChange={(e) => setColor(e.target.value)}
+            />
+          </div>
 
-          <button type="button" className="ghost-btn icon-only-btn" onClick={() => setScale((s) => Math.max(0.25, +(s - 0.1).toFixed(2)))}>
-            <ZoomOut size={13} />
-          </button>
-          <span style={{ fontSize: 12, minWidth: 38, textAlign: "center" }}>{Math.round(scale * 100)}%</span>
-          <button type="button" className="ghost-btn icon-only-btn" onClick={() => setScale((s) => Math.min(2.2, +(s + 0.1).toFixed(2)))}>
-            <ZoomIn size={13} />
-          </button>
+          <div className="soft-pills">
+            {(
+              [
+                [2, t("annStrokeThin")],
+                [3.5, t("annStrokeMid")],
+                [6, t("annStrokeBold")]
+              ] as const
+            ).map(([w, lbl]) => (
+              <button
+                key={w}
+                type="button"
+                className={`soft-pill ann-width-btn${strokeW === w ? " active" : ""}`}
+                onClick={() => setStrokeW(w)}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
 
           <button
+            id="annUndoBtn"
             type="button"
             className="ghost-btn"
-            disabled={!annotations.length}
-            onClick={() => setAnnotations((a) => a.slice(0, -1))}
-            title="Undo"
+            disabled={!annUndoStack.length}
+            onClick={handleUndoAnn}
           >
             <Undo2 size={14} />
+            <span>{t("undoBtn")}</span>
           </button>
+
+          {annotations.length > 0 && (
+            <button id="annClearBtn" type="button" className="ghost-btn" onClick={handleClearAnn}>
+              <Eraser size={14} />
+              <span>{t("annClearBtn")}</span>
+            </button>
+          )}
+
           {selectedId && (
             <button
               type="button"
               className="ghost-btn"
               onClick={() => {
-                setAnnotations((a) => a.filter((x) => x.id !== selectedId));
+                pushAnnUndo();
+                setAnnotations((prev) => prev.filter((x) => x.id !== selectedId));
                 setSelectedId(null);
               }}
               title="Delete Selected"
@@ -323,88 +621,112 @@ export function AnnotateBoardView() {
           )}
         </div>
 
-        <div className="strip-right" style={{ gap: 6 }}>
-          <button type="button" className="ghost-btn" disabled={exporting} onClick={handleExportPdf}>
-            <FileText size={14} />
-            <span>{lang === "zh" ? "导出批注 PDF" : "Export PDF"}</span>
+        <div className="strip-right" style={{ gap: 7 }}>
+          <button id="openFlipbookBtn" type="button" className="ghost-btn active" onClick={openFlipbook}>
+            <BookOpen size={14} />
+            <span>{t("playFlipbookBtn")}</span>
           </button>
-          <button type="button" className="primary-btn" disabled={exporting} onClick={handleExportPng}>
-            <Download size={14} />
-            <span>{lang === "zh" ? "导出高清 PNG" : "Export PNG"}</span>
+          <button id="docInfoBtn" type="button" className="ghost-btn" title="Ctrl+D" onClick={() => setInfoModalOpen(true)}>
+            <Info size={14} />
+            <span>{t("docInfoBtn")}</span>
+          </button>
+          <button id="annExportPngBtn" type="button" className="ghost-btn active" disabled={exporting} onClick={handleExportPng}>
+            <ImageIcon size={14} />
+            <span>{t("annExportPngBtn")}</span>
+          </button>
+          <button type="button" className="primary-btn" disabled={exporting} onClick={handleExportPdf}>
+            <FileText size={14} />
+            <span>{t("annExportPdfBtn")}</span>
           </button>
         </div>
       </header>
 
-      <div
-        className="stage-viewport freeform-mode"
-        onWheel={handleWheel}
-        style={{ flex: 1, overflow: "hidden", position: "relative", background: "#d9d9d6" }}
-      >
+      <div style={{ flex: 1, position: "relative", minHeight: 0, overflow: "hidden" }}>
         <div
-          style={{
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
-            transformOrigin: "0 0",
-            display: "inline-block",
-            position: "relative"
-          }}
+          ref={wrapRef}
+          id="annotateBoardWrap"
+          className="annotate-board-wrap"
+          data-cursor={boardCursor}
+          onWheel={handleWheel}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
         >
-          <canvas
-            ref={canvasRef}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            onDoubleClick={handleCanvasDoubleClick}
+          <div
+            id="annotateStageInner"
+            className="annotate-stage-inner"
             style={{
-              display: "block",
-              borderRadius: 8,
-              cursor: tool === "pan" ? "grab" : tool === "select" ? "default" : "crosshair",
-              touchAction: "none",
-              boxShadow: "0 12px 36px rgba(0,0,0,0.2)"
+              width: `${layout.boardW}px`,
+              height: `${layout.boardH}px`,
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`
             }}
-          />
-
-          {editingNote && (
-            <div
-              style={{
-                position: "absolute",
-                left: editingNote.x,
-                top: editingNote.y,
-                zIndex: 20,
-                background: "var(--surface)",
-                border: `2px solid ${color}`,
-                borderRadius: 10,
-                padding: 8,
-                boxShadow: "0 12px 28px rgba(0,0,0,0.24)",
-                minWidth: 220,
-                display: "flex",
-                flexDirection: "column",
-                gap: 6
-              }}
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              <textarea
-                autoFocus
-                rows={3}
-                value={editingNote.text}
-                placeholder={lang === "zh" ? "输入页边批注（Ctrl+Enter 确认）" : "Enter note (Ctrl+Enter to save)"}
-                onChange={(e) => setEditingNote((n) => (n ? { ...n, text: e.target.value } : null))}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") setEditingNote(null);
-                  else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) commitEditingNote();
-                }}
-                style={{ width: "100%", borderRadius: 6, padding: 6, fontSize: 13 }}
-              />
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
-                <button type="button" className="ghost-btn" style={{ height: 24, fontSize: 11 }} onClick={() => setEditingNote(null)}>
-                  {lang === "zh" ? "取消" : "Cancel"}
-                </button>
-                <button type="button" className="primary-btn" style={{ height: 24, fontSize: 11 }} onClick={commitEditingNote}>
-                  {lang === "zh" ? "确定" : "Save"}
-                </button>
-              </div>
+          >
+            <canvas
+              ref={baseCanvasRef}
+              id="annotateBaseCanvas"
+              style={{ position: "absolute", inset: 0, width: `${layout.boardW}px`, height: `${layout.boardH}px` }}
+            />
+            <canvas
+              ref={drawCanvasRef}
+              id="annotateDrawCanvas"
+              style={{ position: "absolute", inset: 0, width: `${layout.boardW}px`, height: `${layout.boardH}px` }}
+            />
+            <div id="annotateNotesLayer" className="annotate-notes-layer">
+              {annotations
+                .filter((a) => a.type === "note")
+                .map((ann) => (
+                  <CalloutNoteCard
+                    key={ann.id}
+                    ann={ann}
+                    isSelected={selectedId === ann.id}
+                    scale={scale}
+                    onSelect={() => setSelectedId(ann.id)}
+                    onChangeText={(txt) =>
+                      setAnnotations((prev) => prev.map((x) => (x.id === ann.id ? { ...x, text: txt } : x)))
+                    }
+                    onMove={(dx, dy) =>
+                      setAnnotations((prev) =>
+                        prev.map((x) => (x.id === ann.id ? { ...x, x: x.x + dx, y: x.y + dy } : x))
+                      )
+                    }
+                    onDelete={() => {
+                      pushAnnUndo();
+                      setAnnotations((prev) => prev.filter((x) => x.id !== ann.id));
+                      if (selectedId === ann.id) setSelectedId(null);
+                    }}
+                  />
+                ))}
             </div>
-          )}
+          </div>
+        </div>
+
+        <div className="floating-pager" style={{ bottom: 16 }}>
+          <span className="pager-text">
+            {pages.length} {lang === "zh" ? "页" : "pages"} · {annotations.length}
+          </span>
+          <button
+            type="button"
+            className="pager-btn"
+            onClick={() => setScale((s) => Math.max(0.2, Number((s - 0.1).toFixed(2))))}
+          >
+            <Minus size={13} />
+          </button>
+          <button
+            type="button"
+            className="pager-btn"
+            style={{ width: "auto", padding: "0 6px", fontSize: 12 }}
+            onClick={fitBoard}
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <button
+            type="button"
+            className="pager-btn"
+            onClick={() => setScale((s) => Math.min(2.6, Number((s + 0.1).toFixed(2))))}
+          >
+            <Plus size={13} />
+          </button>
         </div>
       </div>
     </div>

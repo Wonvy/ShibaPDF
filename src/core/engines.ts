@@ -18,6 +18,7 @@ import "../pdf-info.js";
 import "../imposition.js";
 import "../convert-compress.js";
 import "../image-edit.js";
+import "../edit-props.js";
 import "../annotate.js";
 import "../flipbook-3d.js";
 
@@ -29,6 +30,7 @@ export const ShibaPdfInfo = win.ShibaPdfInfo;
 export const ShibaImpose = win.ShibaImpose;
 export const ShibaConvert = win.ShibaConvert;
 export const ShibaImageEdit = win.ShibaImageEdit;
+export const ShibaEditProps = win.ShibaEditProps;
 export const ShibaAnnotate = win.ShibaAnnotate;
 export const ShibaFlipbook3D = win.ShibaFlipbook;
 

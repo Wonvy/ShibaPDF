@@ -1,9 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  BookOpen,
   Check,
   Download,
   Image as ImageIcon,
+  Info,
+  Minus,
+  PanelRightClose,
   PanelRightOpen,
+  PenLine,
+  Plus,
   Redo2,
   RotateCw,
   SquarePen,
@@ -57,28 +63,16 @@ function LazyThumbCanvas({ slotIdx, slot }: { slotIdx: number; slot: PageSlot })
     };
   }, [visible, slotIdx, slot.docId, slot.origIdx, slot.extraRot, getSlotPreviewCanvas]);
 
-  return (
-    <canvas
-      ref={canvasRef}
-      width={180}
-      height={240}
-      style={{
-        width: "100%",
-        height: "auto",
-        display: "block",
-        borderRadius: 4,
-        background: "#ffffff"
-      }}
-    />
-  );
+  return <canvas ref={canvasRef} width={180} height={240} />;
 }
 
-function RightPreviewPane() {
-  const { rightWidth, setRightWidth, lang } = useUiStore();
-  const { pages, sourceDocs, previewSlotIdx, getSlotPreviewCanvas } = useWorkspaceStore();
+function RightPreviewPane({ displayIdx }: { displayIdx: number }) {
+  const { rightWidth, setRightWidth, setOrgPreviewOpen, setPagesSub, lang, t } = useUiStore();
+  const { pages, sourceDocs, setActiveSlotIdx, getSlotPreviewCanvas } = useWorkspaceStore();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const slot = pages[previewSlotIdx];
+  const safeIdx = Math.min(Math.max(0, displayIdx), Math.max(0, pages.length - 1));
+  const slot = pages[safeIdx];
   const doc = slot ? sourceDocs.get(slot.docId) : null;
   const orig = slot && doc ? doc.origPages[slot.origIdx] : null;
 
@@ -86,7 +80,7 @@ function RightPreviewPane() {
     if (!slot) return;
     let cancelled = false;
     void (async () => {
-      const srcCv = await getSlotPreviewCanvas(previewSlotIdx);
+      const srcCv = await getSlotPreviewCanvas(safeIdx);
       if (cancelled || !srcCv || !canvasRef.current) return;
       const dst = canvasRef.current;
       dst.width = srcCv.width;
@@ -97,7 +91,7 @@ function RightPreviewPane() {
     return () => {
       cancelled = true;
     };
-  }, [previewSlotIdx, slot?.docId, slot?.origIdx, slot?.extraRot, getSlotPreviewCanvas]);
+  }, [safeIdx, slot?.docId, slot?.origIdx, slot?.extraRot, getSlotPreviewCanvas]);
 
   const handleRightSplitterDown = (ev: React.PointerEvent<HTMLDivElement>) => {
     ev.preventDefault();
@@ -141,35 +135,41 @@ function RightPreviewPane() {
         className="org-preview-drawer"
         style={{ width: rightWidth, flex: `0 0 ${rightWidth}px` }}
       >
-        <div className="org-preview-head" style={{ padding: "12px 14px", borderBottom: "1px solid var(--border)" }}>
-          <div style={{ fontWeight: 600, fontSize: 13 }}>
-            P{previewSlotIdx + 1} · {doc.name}
-          </div>
-          <div style={{ fontSize: 11, opacity: 0.7, marginTop: 3 }}>
-            {wMm} × {hMm} mm · {lang === "zh" ? `原第 ${slot.origIdx + 1} 页` : `Source P${slot.origIdx + 1}`}
-            {slot.extraRot ? ` · +${slot.extraRot}°` : ""}
+        <div className="org-preview-head">
+          <span id="orgPreviewTitle" className="org-preview-title">
+            P{safeIdx + 1} · {wMm}×{hMm}mm
+          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <button
+              id="orgPrevEditPageBtn"
+              className="ghost-btn"
+              style={{ height: 26, padding: "0 8px", fontSize: 12 }}
+              type="button"
+              onClick={() => {
+                setActiveSlotIdx(safeIdx);
+                setPagesSub("text");
+              }}
+            >
+              <PenLine size={12} />
+              <span>{t("navSubEdit")}</span>
+            </button>
+            <button
+              id="closeOrgPreviewBtn"
+              className="ghost-btn icon-only-btn"
+              type="button"
+              title="Collapse Preview"
+              onClick={() => setOrgPreviewOpen(false)}
+            >
+              <PanelRightClose size={14} />
+            </button>
           </div>
         </div>
-        <div
-          style={{
-            flex: 1,
-            overflow: "auto",
-            padding: 16,
-            display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "center"
-          }}
-        >
-          <canvas
-            ref={canvasRef}
-            style={{
-              maxWidth: "100%",
-              height: "auto",
-              borderRadius: 6,
-              boxShadow: "0 6px 22px rgba(0,0,0,0.16)",
-              background: "#ffffff"
-            }}
-          />
+        <div className="org-preview-body">
+          <canvas ref={canvasRef} />
+        </div>
+        <div id="orgPreviewMeta" className="org-preview-meta">
+          {doc.name} · {lang === "zh" ? `原第 ${slot.origIdx + 1} 页` : `Source P${slot.origIdx + 1}`}
+          {slot.extraRot ? ` · +${slot.extraRot}°` : ""}
         </div>
       </aside>
     </>
@@ -183,10 +183,14 @@ export function OrganizeTopStrip() {
     orgPreviewOpen,
     orgGridScale,
     setOrgPreviewOpen,
-    setOrgGridScale
+    setOrgGridScale,
+    openFlipbook,
+    setInfoModalOpen
   } = useUiStore();
   const {
     pages,
+    sourceDocs,
+    previewSlotIdx,
     undoStack,
     redoStack,
     selectAll,
@@ -201,6 +205,11 @@ export function OrganizeTopStrip() {
   } = useWorkspaceStore();
 
   const selectedCount = pages.filter((p) => p.selected).length;
+  const curSlot = pages[Math.min(previewSlotIdx, Math.max(0, pages.length - 1))];
+  const curOrig = curSlot ? sourceDocs.get(curSlot.docId)?.origPages[curSlot.origIdx] : null;
+  const curRot = curSlot && curOrig ? ((curOrig.rot + curSlot.extraRot) % 180) !== 0 : false;
+  const wMm = curOrig ? Math.round(curRot ? curOrig.hMm : curOrig.wMm) : 210;
+  const hMm = curOrig ? Math.round(curRot ? curOrig.wMm : curOrig.hMm) : 297;
 
   return (
     <header id="topStrip" className="top-action-strip">
@@ -281,15 +290,31 @@ export function OrganizeTopStrip() {
             </button>
             <button className="primary-btn" type="button" onClick={() => void extractSelectedPdf()}>
               <Download size={14} />
-              <span>
-                {lang === "zh" ? `导出所选 (${selectedCount}P)` : `Extract (${selectedCount}P)`}
-              </span>
+              <span>{lang === "zh" ? `导出所选 (${selectedCount}P)` : `Extract (${selectedCount}P)`}</span>
             </button>
           </div>
         )}
       </div>
 
-      <div className="strip-right">
+      <div className="strip-right" style={{ gap: 7 }}>
+        <span
+          id="dimSummaryText"
+          className="dim-summary-txt"
+          style={{ cursor: "pointer" }}
+          title="Ctrl+D"
+          onClick={() => setInfoModalOpen(true)}
+        >
+          {wMm}×{hMm}mm · {pages.length}
+          {lang === "zh" ? "页" : "P"}
+        </span>
+        <button id="openFlipbookBtn" type="button" className="ghost-btn active" onClick={openFlipbook}>
+          <BookOpen size={14} />
+          <span>{t("playFlipbookBtn")}</span>
+        </button>
+        <button id="docInfoBtn" type="button" className="ghost-btn" title="Ctrl+D" onClick={() => setInfoModalOpen(true)}>
+          <Info size={14} />
+          <span>{t("docInfoShort")}</span>
+        </button>
         <button className="primary-btn" type="button" onClick={() => void exportAllMergedPdf()}>
           <Download size={14} />
           <span>{lang === "zh" ? `导出全部 (${pages.length}P)` : `Export All (${pages.length}P)`}</span>
@@ -300,10 +325,12 @@ export function OrganizeTopStrip() {
 }
 
 export function OrganizeView() {
-  const { orgPreviewOpen, orgGridScale, setPagesSub } = useUiStore();
+  const { orgPreviewOpen, orgGridScale, lang, t, setPagesSub, setOrgPreviewOpen, setOrgGridScale, setRightStatus } =
+    useUiStore();
   const {
     pages,
     sourceDocs,
+    docOrder,
     previewSlotIdx,
     setActiveSlotIdx,
     setPreviewSlotIdx,
@@ -313,11 +340,31 @@ export function OrganizeView() {
     reorderSlot
   } = useWorkspaceStore();
 
+  useEffect(() => {
+    const selCount = pages.filter((p) => p.selected).length;
+    setRightStatus({
+      badge: t("navSubOrg"),
+      badgeKind: "default",
+      main: selCount
+        ? lang === "zh"
+          ? `已选择 ${selCount} 页 · 可批量旋转、删除、导图片或单独导出 · 拖拽页面可调整顺序`
+          : `${selCount} page(s) selected · Rotate, delete, export images or extract · Drag to reorder`
+        : lang === "zh"
+          ? "点选页面可勾选，双击进入原位编辑，拖拽卡片或间距调整页序"
+          : "Click to select, double-click to edit in-place, drag cards to reorder",
+      meta: `${docOrder.length} PDF · ${pages.length}P · ${Math.round(orgGridScale * 100)}%`
+    });
+  }, [pages, docOrder.length, orgGridScale, lang, t, setRightStatus]);
+
   const [dragIdx, setDragIdx] = useState<number>(-1);
-  const [overIdx, setOverIdx] = useState<number>(-1);
+  const [dropMarker, setDropMarker] = useState<{ targetIdx: number; pos: "before" | "after"; insertIdx: number } | null>(
+    null
+  );
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [loupe, setLoupe] = useState<{ idx: number; left: number; top: number; label: string } | null>(null);
   const loupeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const getSlotPreviewCanvas = useWorkspaceStore((s) => s.getSlotPreviewCanvas);
 
   const hideLoupe = () => {
@@ -356,126 +403,158 @@ export function OrganizeView() {
     };
   }, [loupe, getSlotPreviewCanvas]);
 
-  const cardWidth = Math.round(168 * orgGridScale);
+  const applyDropMarkerAtCard = (targetIdx: number, rect: DOMRect, clientX: number) => {
+    if (dragIdx < 0) return;
+    const pos: "before" | "after" = clientX < rect.left + rect.width / 2 ? "before" : "after";
+    const rawInsertIdx = pos === "before" ? targetIdx : targetIdx + 1;
+    if (rawInsertIdx === dragIdx || rawInsertIdx === dragIdx + 1) {
+      setDropMarker(null);
+      return;
+    }
+    setDropMarker({ targetIdx, pos, insertIdx: rawInsertIdx });
+  };
+
+  const commitOrgDrop = () => {
+    const fromIdx = dragIdx;
+    const insertIdx = dropMarker ? dropMarker.insertIdx : -1;
+    setDragIdx(-1);
+    setDropMarker(null);
+    document.body.classList.remove("is-sorting-pages");
+    if (fromIdx < 0 || insertIdx < 0) return;
+    let targetIdx = insertIdx;
+    if (fromIdx < targetIdx) targetIdx -= 1;
+    targetIdx = Math.max(0, Math.min(pages.length - 1, targetIdx));
+    if (targetIdx === fromIdx) return;
+    reorderSlot(fromIdx, targetIdx);
+    setActiveSlotIdx(targetIdx);
+    setPreviewSlotIdx(targetIdx);
+  };
+
+  const handleStageWheel = (ev: React.WheelEvent) => {
+    hideLoupe();
+    if (!ev.ctrlKey && !ev.metaKey) return;
+    ev.preventDefault();
+    setOrgGridScale(Number((orgGridScale + (ev.deltaY < 0 ? 0.08 : -0.08)).toFixed(2)));
+  };
+
+  const minCardW = Math.round(172 * orgGridScale);
 
   return (
-    <div style={{ flex: 1, display: "flex", minHeight: 0, overflow: "hidden" }}>
+    <div style={{ flex: 1, display: "flex", minHeight: 0, overflow: "hidden", position: "relative" }}>
       <div
-        className="stage-viewport align-top"
-        onScroll={hideLoupe}
-        onWheel={hideLoupe}
-        style={{ flex: 1, overflow: "auto", padding: 20 }}
+        style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, position: "relative" }}
       >
         <div
-          className="sequence-grid"
-          style={{
-            display: "grid",
-            gridTemplateColumns: `repeat(auto-fill, minmax(${cardWidth}px, 1fr))`,
-            gap: 16
-          }}
+          className="stage-viewport align-top"
+          onScroll={hideLoupe}
+          onWheel={handleStageWheel}
+          style={{ flex: 1, overflow: "auto" }}
         >
-          {pages.map((slot, idx) => {
-            const doc = sourceDocs.get(slot.docId);
-            const isFocused = idx === previewSlotIdx;
-            const isOver = idx === overIdx && dragIdx !== -1 && dragIdx !== idx;
-            return (
-              <div
-                key={slot.uid}
-                draggable
-                onMouseEnter={(ev) => scheduleLoupe(idx, ev.currentTarget.getBoundingClientRect(), `P${idx + 1} · ${doc?.name || ""}`)}
-                onMouseLeave={hideLoupe}
-                onDragStart={(ev) => {
-                  hideLoupe();
-                  setDragIdx(idx);
-                  ev.dataTransfer.effectAllowed = "move";
-                }}
-                onDragOver={(ev) => {
-                  ev.preventDefault();
-                  if (overIdx !== idx) setOverIdx(idx);
-                }}
-                onDragLeave={() => {
-                  if (overIdx === idx) setOverIdx(-1);
-                }}
-                onDrop={(ev) => {
-                  ev.preventDefault();
-                  if (dragIdx !== -1 && dragIdx !== idx) reorderSlot(dragIdx, idx);
-                  setDragIdx(-1);
-                  setOverIdx(-1);
-                }}
-                onDragEnd={() => {
-                  setDragIdx(-1);
-                  setOverIdx(-1);
-                }}
-                onClick={(ev) => {
-                  setPreviewSlotIdx(idx);
-                  toggleSelectSlot(idx, ev.shiftKey);
-                }}
-                className={`seq-card${slot.selected ? " selected" : ""}${isFocused ? " focused" : ""}`}
-                style={{
-                  position: "relative",
-                  padding: 10,
-                  borderRadius: 10,
-                  border: isOver
-                    ? "2px dashed var(--accent, #2563eb)"
-                    : slot.selected
-                      ? "2px solid var(--accent, #2563eb)"
-                      : isFocused
-                        ? "1px solid var(--text)"
-                        : "1px solid var(--border)",
-                  background: "var(--surface)",
-                  cursor: "pointer",
-                  userSelect: "none",
-                  transition: "border-color 120ms ease, transform 120ms ease"
-                }}
-              >
+          <div
+            ref={gridRef}
+            id="sequenceGrid"
+            className="clean-grid"
+            style={{ "--org-min-w": `${minCardW}px` } as React.CSSProperties}
+            onDragOver={(ev) => {
+              if (dragIdx < 0) return;
+              ev.preventDefault();
+              if (ev.target === ev.currentTarget && gridRef.current) {
+                const cards = Array.from(gridRef.current.querySelectorAll(".org-card"));
+                let bestCard: Element | null = null;
+                let bestIdx = -1;
+                let bestDist = Infinity;
+                cards.forEach((c, cIdx) => {
+                  const r = c.getBoundingClientRect();
+                  const cx = (r.left + r.right) / 2;
+                  const cy = (r.top + r.bottom) / 2;
+                  const dist = Math.abs(ev.clientY - cy) * 4 + Math.abs(ev.clientX - cx);
+                  if (dist < bestDist) {
+                    bestDist = dist;
+                    bestCard = c;
+                    bestIdx = cIdx;
+                  }
+                });
+                if (bestCard) applyDropMarkerAtCard(bestIdx, (bestCard as HTMLElement).getBoundingClientRect(), ev.clientX);
+              }
+            }}
+            onDrop={(ev) => {
+              if (dragIdx < 0) return;
+              ev.preventDefault();
+              ev.stopPropagation();
+              commitOrgDrop();
+            }}
+          >
+            {pages.map((slot, idx) => {
+              const doc = sourceDocs.get(slot.docId);
+              const orig = doc?.origPages[slot.origIdx];
+              const isRot90 = orig ? ((orig.rot + slot.extraRot) % 180) !== 0 : false;
+              const wMm = orig ? (isRot90 ? orig.hMm : orig.wMm).toFixed(0) : "210";
+              const hMm = orig ? (isRot90 ? orig.wMm : orig.hMm).toFixed(0) : "297";
+
+              const isDragging = dragIdx === idx;
+              const dropCls =
+                dropMarker && dropMarker.targetIdx === idx
+                  ? dropMarker.pos === "before"
+                    ? " drop-before"
+                    : " drop-after"
+                  : "";
+
+              return (
                 <div
-                  style={{
-                    position: "absolute",
-                    top: 14,
-                    left: 14,
-                    width: 20,
-                    height: 20,
-                    borderRadius: 6,
-                    background: slot.selected ? "var(--accent, #2563eb)" : "rgba(0,0,0,0.42)",
-                    color: "#fff",
-                    display: "grid",
-                    placeItems: "center",
-                    zIndex: 2
+                  key={slot.uid}
+                  draggable
+                  className={`org-card${slot.selected ? " selected" : ""}${isDragging ? " dragging" : ""}${dropCls}`}
+                  onPointerEnter={(ev) => {
+                    if (ev.pointerType === "touch") return;
+                    setHoverIdx(idx);
+                    scheduleLoupe(idx, ev.currentTarget.getBoundingClientRect(), `P${idx + 1} · ${wMm}×${hMm}mm`);
+                  }}
+                  onPointerLeave={() => {
+                    hideLoupe();
+                    setHoverIdx((cur) => (cur === idx ? null : cur));
+                  }}
+                  onDragStart={(ev) => {
+                    hideLoupe();
+                    setDragIdx(idx);
+                    document.body.classList.add("is-sorting-pages");
+                    ev.dataTransfer.effectAllowed = "move";
+                    ev.dataTransfer.setData("text/plain", String(idx));
+                  }}
+                  onDragOver={(ev) => {
+                    if (dragIdx < 0) return;
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    ev.dataTransfer.dropEffect = "move";
+                    applyDropMarkerAtCard(idx, ev.currentTarget.getBoundingClientRect(), ev.clientX);
+                  }}
+                  onDrop={(ev) => {
+                    if (dragIdx < 0) return;
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    commitOrgDrop();
+                  }}
+                  onDragEnd={() => {
+                    setDragIdx(-1);
+                    setDropMarker(null);
+                    document.body.classList.remove("is-sorting-pages");
+                  }}
+                  onClick={(ev) => {
+                    setActiveSlotIdx(idx);
+                    setPreviewSlotIdx(idx);
+                    toggleSelectSlot(idx, ev.shiftKey);
+                  }}
+                  onDoubleClick={() => {
+                    setActiveSlotIdx(idx);
+                    setPagesSub("text");
                   }}
                 >
-                  {slot.selected && <Check size={12} />}
-                </div>
+                  <div className="org-check">{slot.selected && <Check size={13} />}</div>
 
-                <LazyThumbCanvas slotIdx={idx} slot={slot} />
-
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    marginTop: 8,
-                    fontSize: 12
-                  }}
-                >
-                  <span
-                    style={{
-                      fontWeight: 600,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      maxWidth: "62%"
-                    }}
-                    title={doc?.name}
-                  >
-                    P{idx + 1}
-                    {slot.extraRot ? ` · ${slot.extraRot}°` : ""}
-                  </span>
-                  <div style={{ display: "flex", gap: 4 }}>
+                  <div className="org-quick-actions">
                     <button
                       type="button"
-                      className="ghost-btn icon-only-btn"
-                      style={{ width: 24, height: 24 }}
-                      title="Edit Text / Image"
+                      className="org-mini-btn"
+                      title={t("navSubEdit")}
                       onClick={(ev) => {
                         ev.stopPropagation();
                         setActiveSlotIdx(idx);
@@ -486,9 +565,8 @@ export function OrganizeView() {
                     </button>
                     <button
                       type="button"
-                      className="ghost-btn icon-only-btn"
-                      style={{ width: 24, height: 24 }}
-                      title="Rotate 90°"
+                      className="org-mini-btn"
+                      title={t("rotSelBtn")}
                       onClick={(ev) => {
                         ev.stopPropagation();
                         rotateSlot(idx);
@@ -496,27 +574,81 @@ export function OrganizeView() {
                     >
                       <RotateCw size={12} />
                     </button>
-                    <button
-                      type="button"
-                      className="ghost-btn icon-only-btn"
-                      style={{ width: 24, height: 24 }}
-                      title="Delete page"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        deleteSlot(idx);
-                      }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    {pages.length > 1 && (
+                      <button
+                        type="button"
+                        className="org-mini-btn"
+                        title={t("delSelBtn")}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          deleteSlot(idx);
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="clean-thumb-wrap">
+                    <LazyThumbCanvas slotIdx={idx} slot={slot} />
+                  </div>
+
+                  <div className="clean-caption">
+                    <strong title={doc?.name}>
+                      P{idx + 1}
+                      {slot.extraRot ? ` · ${slot.extraRot}°` : ""}
+                    </strong>
+                    <span>
+                      {wMm}×{hMm}mm
+                    </span>
                   </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="floating-pager" style={{ bottom: 16 }}>
+          <span className="pager-text">
+            {pages.length} {lang === "zh" ? "页" : "pages"}
+          </span>
+          <button
+            type="button"
+            className="pager-btn"
+            onClick={() => setOrgGridScale(Math.max(0.65, Number((orgGridScale - 0.1).toFixed(2))))}
+          >
+            <Minus size={13} />
+          </button>
+          <button
+            type="button"
+            className="pager-btn"
+            style={{ width: "auto", padding: "0 6px", fontSize: 12 }}
+            onClick={() => setOrgGridScale(1.0)}
+          >
+            {Math.round(orgGridScale * 100)}%
+          </button>
+          <button
+            type="button"
+            className="pager-btn"
+            onClick={() => setOrgGridScale(Math.min(1.6, Number((orgGridScale + 0.1).toFixed(2))))}
+          >
+            <Plus size={13} />
+          </button>
         </div>
       </div>
 
-      {orgPreviewOpen && <RightPreviewPane />}
+      {orgPreviewOpen ? (
+        <RightPreviewPane displayIdx={hoverIdx !== null ? hoverIdx : previewSlotIdx} />
+      ) : (
+        <button
+          type="button"
+          className="reopen-preview-tab"
+          title={lang === "zh" ? "展开右侧预览栏" : "Expand Preview Pane"}
+          onClick={() => setOrgPreviewOpen(true)}
+        >
+          <PanelRightOpen size={16} />
+        </button>
+      )}
 
       {loupe && (
         <div
@@ -527,10 +659,10 @@ export function OrganizeView() {
             top: loupe.top,
             zIndex: 9200,
             padding: 10,
-            borderRadius: 12,
-            background: "var(--surface)",
-            border: "1px solid var(--border)",
-            boxShadow: "0 16px 42px rgba(0,0,0,0.26)",
+            borderRadius: 14,
+            background: "var(--bg-surface)",
+            border: "none",
+            boxShadow: "var(--shadow-popover)",
             pointerEvents: "none",
             display: "flex",
             flexDirection: "column",
@@ -538,7 +670,17 @@ export function OrganizeView() {
           }}
         >
           <canvas ref={loupeCanvasRef} style={{ display: "block", borderRadius: 6, background: "#fff" }} />
-          <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.8, maxWidth: 310, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <div
+            style={{
+              fontSize: 12,
+              fontWeight: 600,
+              color: "var(--text-2)",
+              maxWidth: 310,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap"
+            }}
+          >
             {loupe.label}
           </div>
         </div>
