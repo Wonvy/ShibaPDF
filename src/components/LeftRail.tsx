@@ -22,6 +22,7 @@ import {
   Plus,
   RefreshCw,
   Scissors,
+  Settings,
   ShieldCheck,
   Sparkles,
   SquarePen,
@@ -60,6 +61,8 @@ export function LeftRail() {
     setNavSubLayout,
     setInfoModalOpen,
     setShellModalOpen,
+    setSettingsModalOpen,
+    autoCheckUpdate,
     pushToast
   } = useUiStore();
 
@@ -84,7 +87,7 @@ export function LeftRail() {
   const inDesktop = isTauriDesktop();
 
   useEffect(() => {
-    if (!inDesktop) return;
+    if (!inDesktop || !autoCheckUpdate) return;
     const timer = setTimeout(() => {
       void checkDesktopUpdate()
         .then((u) => {
@@ -93,7 +96,7 @@ export function LeftRail() {
         .catch(() => {});
     }, 3000);
     return () => clearTimeout(timer);
-  }, [inDesktop]);
+  }, [inDesktop, autoCheckUpdate]);
 
   const handleManualCheckUpdate = async () => {
     if (!inDesktop || checkingUpdate) return;
@@ -503,6 +506,18 @@ export function LeftRail() {
         <button className="rail-soft-btn" type="button" onClick={handleOpenFiles}>
           <Upload size={14} />
           <span>{t("addPdfBtn")}</span>
+        </button>
+
+        <button
+          id="openSettingsBtn"
+          className="rail-soft-btn"
+          type="button"
+          title="Ctrl+,"
+          onClick={() => setSettingsModalOpen(true)}
+        >
+          <Settings size={14} />
+          <span>{t("settingsBtn")}</span>
+          <kbd className="rail-shortcut-hint">Ctrl+,</kbd>
         </button>
 
         {inDesktop ? (

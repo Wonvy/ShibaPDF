@@ -1,6 +1,12 @@
 export type ReaderLayoutMode = "single" | "dual";
 export type ReaderFitMode = "fit-width" | "fit-page" | "custom";
+export type ReaderPageTone = "original" | "warm" | "night";
 export type ExternalLoadStage = "reading" | "parsing" | "rendering" | "done";
+
+export interface ReaderSearchMatch {
+  slotIdx: number;
+  matchIndexInPage: number;
+}
 
 export function computeExternalLoadPercent(
   stage: ExternalLoadStage,
@@ -80,4 +86,48 @@ export function buildReaderSpreadIndices(pageCount: number, layout: ReaderLayout
     }
   }
   return rows;
+}
+
+export function getAdjacentReaderSlot(
+  currentIdx: number,
+  direction: -1 | 1,
+  pageCount: number,
+  layout: ReaderLayoutMode
+): number {
+  if (pageCount <= 0) return 0;
+  const clamped = Math.max(0, Math.min(pageCount - 1, currentIdx));
+  if (layout === "single") {
+    return Math.max(0, Math.min(pageCount - 1, clamped + direction));
+  }
+  const rows = buildReaderSpreadIndices(pageCount, "dual");
+  if (!rows.length) return 0;
+  const rowIdx = Math.max(0, rows.findIndex((r) => r.includes(clamped)));
+  const nextRow = Math.max(0, Math.min(rows.length - 1, rowIdx + direction));
+  return rows[nextRow][0];
+}
+
+export function computeReaderProgressPercent(activeIdx: number, pageCount: number): number {
+  if (pageCount <= 0) return 0;
+  const clamped = Math.max(0, Math.min(pageCount - 1, activeIdx));
+  return Math.round(((clamped + 1) / pageCount) * 100);
+}
+
+export function findTextMatchesInPages(pageTexts: string[], query: string): ReaderSearchMatch[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [];
+  const matches: ReaderSearchMatch[] = [];
+  for (let slotIdx = 0; slotIdx < pageTexts.length; slotIdx++) {
+    const hay = (pageTexts[slotIdx] || "").toLowerCase();
+    if (!hay) continue;
+    let pos = 0;
+    let matchIndexInPage = 0;
+    while (pos <= hay.length - needle.length) {
+      const hit = hay.indexOf(needle, pos);
+      if (hit === -1) break;
+      matches.push({ slotIdx, matchIndexInPage });
+      matchIndexInPage++;
+      pos = hit + needle.length;
+    }
+  }
+  return matches;
 }

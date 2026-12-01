@@ -63,21 +63,44 @@ function DpiPresetGrid<T extends string | number>({
 }
 
 export function ConvertView() {
-  const { convertSub, lang, pushToast, t, openFlipbook, setInfoModalOpen, setRightStatus } = useUiStore();
+  const {
+    convertSub,
+    lang,
+    defaultCompressPreset,
+    defaultExportImgFormat,
+    defaultExportImgDpi,
+    pushToast,
+    t,
+    openFlipbook,
+    setInfoModalOpen,
+    setRightStatus
+  } = useUiStore();
   const { sourceDocs, docOrder, pages, buildWorkspacePdfBytes } = useWorkspaceStore();
 
   // Compress state
-  const [preset, setPreset] = useState<"high" | "balanced" | "max">("balanced");
+  const [preset, setPreset] = useState<"high" | "balanced" | "max">(() => defaultCompressPreset);
   const [preserveVectors, setPreserveVectors] = useState(true);
   const [lastRatioMsg, setLastRatioMsg] = useState<string | null>(null);
 
   // Image export state
-  const [imgFormat, setImgFormat] = useState<"png" | "jpg">("png");
-  const [imgDpi, setImgDpi] = useState<number>(300);
+  const [imgFormat, setImgFormat] = useState<"png" | "jpg">(() => defaultExportImgFormat);
+  const [imgDpi, setImgDpi] = useState<number>(() => defaultExportImgDpi);
   const [onlySelected, setOnlySelected] = useState(false);
 
   // Image-only PDF state
   const [lockDpi, setLockDpi] = useState<number>(220);
+
+  useEffect(() => {
+    setPreset(defaultCompressPreset);
+  }, [defaultCompressPreset]);
+
+  useEffect(() => {
+    setImgFormat(defaultExportImgFormat);
+  }, [defaultExportImgFormat]);
+
+  useEffect(() => {
+    setImgDpi(defaultExportImgDpi);
+  }, [defaultExportImgDpi]);
 
   const [progress, setProgress] = useState<{ cur: number; total: number } | null>(null);
   const cancelRef = useRef(false);

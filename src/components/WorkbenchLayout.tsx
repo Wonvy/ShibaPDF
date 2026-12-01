@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { Menu, Upload } from "lucide-react";
+import { Menu, Settings, Upload } from "lucide-react";
 import { useUiStore } from "@/store/useUiStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { useMergeStore } from "@/store/useMergeStore";
@@ -17,10 +17,12 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
     rightWidth,
     pillar,
     readerFocus,
+    readerFullscreen,
     mobileRailOpen,
     rightStatus,
     setRailWidth,
     setMobileRailOpen,
+    setSettingsModalOpen,
     lang
   } = useUiStore();
   const { loadPdfFiles, pages, busy, busyLabel, externalLoading } = useWorkspaceStore();
@@ -87,11 +89,12 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
     }
   };
 
-  const isReaderImmersive = pillar === "read" && readerFocus && pages.length > 0;
+  const isReaderFullscreen = pillar === "read" && readerFullscreen && pages.length > 0;
+  const isReaderImmersive = pillar === "read" && (readerFocus || readerFullscreen) && pages.length > 0;
 
   return (
     <div
-      className={`workbench${isReaderImmersive ? " reader-immersive" : ""}`}
+      className={`workbench${isReaderImmersive ? " reader-immersive" : ""}${isReaderFullscreen ? " reader-fullscreen" : ""}`}
       style={
         {
           "--rail-w": `${railWidth}px`,
@@ -122,41 +125,55 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
       )}
 
       <main className="right-workspace">
-        <div className="mobile-top-bar">
-          <button className="ghost-btn" type="button" onClick={() => setMobileRailOpen(true)}>
-            <Menu size={16} />
-            <span style={{ fontWeight: 700 }}>ShibaPDF</span>
-            <span className="version-pill">v{__APP_VERSION__}</span>
-          </button>
-          <button className="ghost-btn" type="button" onClick={handleMobileOpen} aria-label="Open PDF">
-            <Upload size={16} />
-          </button>
-        </div>
+        {!isReaderFullscreen && (
+          <div className="mobile-top-bar">
+            <button className="ghost-btn" type="button" onClick={() => setMobileRailOpen(true)}>
+              <Menu size={16} />
+              <span style={{ fontWeight: 700 }}>ShibaPDF</span>
+              <span className="version-pill">v{__APP_VERSION__}</span>
+            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <button
+                className="ghost-btn"
+                type="button"
+                onClick={() => setSettingsModalOpen(true)}
+                aria-label="Settings"
+              >
+                <Settings size={16} />
+              </button>
+              <button className="ghost-btn" type="button" onClick={handleMobileOpen} aria-label="Open PDF">
+                <Upload size={16} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {topStrip}
 
         {children}
 
-        <footer id="rightStatusBar" className="right-status-bar">
-          <div className="right-status-left">
-            <span
-              id="rightStatusBadge"
-              className={`right-status-badge${
-                rightStatus.badgeKind && rightStatus.badgeKind !== "default"
-                  ? ` ${rightStatus.badgeKind}`
-                  : ""
-              }`}
-            >
-              {rightStatus.badge || (lang === "zh" ? "就绪" : "Ready")}
-            </span>
-            <span id="rightStatusMain" className="right-status-main">
-              {rightStatus.main}
-            </span>
-          </div>
-          <div id="rightStatusMeta" className="right-status-meta">
-            {rightStatus.meta}
-          </div>
-        </footer>
+        {!isReaderFullscreen && (
+          <footer id="rightStatusBar" className="right-status-bar">
+            <div className="right-status-left">
+              <span
+                id="rightStatusBadge"
+                className={`right-status-badge${
+                  rightStatus.badgeKind && rightStatus.badgeKind !== "default"
+                    ? ` ${rightStatus.badgeKind}`
+                    : ""
+                }`}
+              >
+                {rightStatus.badge || (lang === "zh" ? "就绪" : "Ready")}
+              </span>
+              <span id="rightStatusMain" className="right-status-main">
+                {rightStatus.main}
+              </span>
+            </div>
+            <div id="rightStatusMeta" className="right-status-meta">
+              {rightStatus.meta}
+            </div>
+          </footer>
+        )}
 
         {busy && !externalLoading && (
           <div

@@ -7,10 +7,18 @@
   <script>
     (function () {
       try {
+        var pref = localStorage.getItem("shibapdf_theme_pref");
         var saved = localStorage.getItem("shibapdf_theme");
-        var t = (saved === "dark" || saved === "light" || saved === "paper")
-          ? saved
-          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        var t;
+        if (pref === "system") {
+          t = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+        } else if (pref === "dark" || pref === "light" || pref === "paper") {
+          t = pref;
+        } else if (saved === "dark" || saved === "light" || saved === "paper") {
+          t = saved;
+        } else {
+          t = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+        }
         document.documentElement.setAttribute("data-theme", t);
       } catch (_) {}
     })();

@@ -7,6 +7,7 @@ import { BrandLogo } from "@/components/BrandLogo";
 import { WorkbenchLayout } from "@/components/WorkbenchLayout";
 import { ToastContainer } from "@/components/ToastContainer";
 import { PdfInfoModal } from "@/components/PdfInfoModal";
+import { SettingsModal } from "@/components/SettingsModal";
 import { WindowsIntegrationModal } from "@/components/WindowsIntegrationModal";
 import { ReaderView } from "@/features/read/ReaderView";
 import { OrganizeTopStrip, OrganizeView } from "@/features/pages/OrganizeView";
@@ -108,6 +109,9 @@ export function App() {
     infoModalOpen,
     shellModalOpen,
     setShellModalOpen,
+    settingsModalOpen,
+    setSettingsModalOpen,
+    syncSystemTheme,
     openFlipbook
   } = useUiStore();
   const {
@@ -125,6 +129,18 @@ export function App() {
   useEffect(() => {
     void restoreFromStorage();
   }, [restoreFromStorage]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => syncSystemTheme();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, [syncSystemTheme]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -182,14 +198,29 @@ export function App() {
           ev.preventDefault();
           setInfoModalOpen(!infoModalOpen);
         }
+      } else if (mod && ev.key === ",") {
+        ev.preventDefault();
+        setSettingsModalOpen(!settingsModalOpen);
       } else if (ev.key === "Escape") {
-        if (shellModalOpen) setShellModalOpen(false);
+        if (settingsModalOpen) setSettingsModalOpen(false);
+        else if (shellModalOpen) setShellModalOpen(false);
         else if (infoModalOpen) setInfoModalOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, pages.length, infoModalOpen, setInfoModalOpen, shellModalOpen, setShellModalOpen, openFlipbook]);
+  }, [
+    undo,
+    redo,
+    pages.length,
+    infoModalOpen,
+    setInfoModalOpen,
+    shellModalOpen,
+    setShellModalOpen,
+    settingsModalOpen,
+    setSettingsModalOpen,
+    openFlipbook
+  ]);
 
   const hasPages = pages.length > 0;
   const isOrganize = pillar === "pages" && pagesSub === "organize";
@@ -233,6 +264,7 @@ export function App() {
       </WorkbenchLayout>
       {externalLoading && <ExternalOpenLoadingOverlay progress={externalLoading} />}
       <PdfInfoModal />
+      <SettingsModal />
       <WindowsIntegrationModal />
       <Flipbook3DModal />
       <ToastContainer />

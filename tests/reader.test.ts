@@ -3,7 +3,10 @@ import {
   buildReaderSpreadIndices,
   clampReaderZoom,
   computeExternalLoadPercent,
-  computeReaderPageScale
+  computeReaderPageScale,
+  computeReaderProgressPercent,
+  findTextMatchesInPages,
+  getAdjacentReaderSlot
 } from "../src/core/reader-layout";
 
 describe("Reader Mode Layout Helpers", () => {
@@ -48,5 +51,41 @@ describe("Reader Mode Layout Helpers", () => {
     expect([r0, r1, r2, p1, p5, p10, ren, done]).toEqual([8, 18, 28, 34, 58, 88, 95, 100]);
     expect(computeExternalLoadPercent("reading", -5, 0)).toBe(8);
     expect(computeExternalLoadPercent("parsing", 99, 10)).toBe(88);
+  });
+
+  it("computes adjacent page slots accurately in single and cover-solo dual spreads", () => {
+    expect(getAdjacentReaderSlot(0, -1, 5, "single")).toBe(0);
+    expect(getAdjacentReaderSlot(0, 1, 5, "single")).toBe(1);
+    expect(getAdjacentReaderSlot(4, 1, 5, "single")).toBe(4);
+    expect(getAdjacentReaderSlot(0, 1, 0, "single")).toBe(0);
+
+    // 5-page dual layout: [[0], [1, 2], [3, 4]]
+    expect(getAdjacentReaderSlot(0, 1, 5, "dual")).toBe(1);
+    expect(getAdjacentReaderSlot(1, 1, 5, "dual")).toBe(3);
+    expect(getAdjacentReaderSlot(2, 1, 5, "dual")).toBe(3);
+    expect(getAdjacentReaderSlot(4, -1, 5, "dual")).toBe(1);
+    expect(getAdjacentReaderSlot(2, -1, 5, "dual")).toBe(0);
+    expect(getAdjacentReaderSlot(3, 1, 5, "dual")).toBe(3);
+
+    // 2-page dual layout: [[0, 1]]
+    expect(getAdjacentReaderSlot(0, 1, 2, "dual")).toBe(0);
+    expect(getAdjacentReaderSlot(1, -1, 2, "dual")).toBe(0);
+  });
+
+  it("computes reading progress percentages and finds case-insensitive page text matches", () => {
+    expect(computeReaderProgressPercent(0, 0)).toBe(0);
+    expect(computeReaderProgressPercent(0, 4)).toBe(25);
+    expect(computeReaderProgressPercent(3, 4)).toBe(100);
+
+    const matches = findTextMatchesInPages(
+      ["ShibaPDF Reader", "No hit here", "Hello shibapdf and SHIBAPDF!"],
+      "ShibaPDF"
+    );
+    expect(matches).toEqual([
+      { slotIdx: 0, matchIndexInPage: 0 },
+      { slotIdx: 2, matchIndexInPage: 0 },
+      { slotIdx: 2, matchIndexInPage: 1 }
+    ]);
+    expect(findTextMatchesInPages(["abc"], "   ")).toEqual([]);
   });
 });

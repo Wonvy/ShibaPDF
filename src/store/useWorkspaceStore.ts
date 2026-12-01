@@ -189,6 +189,7 @@ async function parsePdfEntry(
 }
 
 function scheduleMetaPersist(get: () => WorkspaceState) {
+  if (!useUiStore.getState().autoSaveWorkspace) return;
   if (metaSaveTimer) clearTimeout(metaSaveTimer);
   metaSaveTimer = setTimeout(() => {
     const s = get();
@@ -257,6 +258,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       const silentToast = Boolean(options?.silentToast);
       const deferPreflight = Boolean(options?.deferPreflight);
       const ui = useUiStore.getState();
+      const shouldRunPreflight = ui.autoPreflightOnImport;
       set({ busy: true, busyLabel: ui.lang === "zh" ? "正在解析 PDF..." : "Loading PDF..." });
 
       try {
@@ -289,7 +291,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
           const rawBytes = new Uint8Array(await file.arrayBuffer());
           const docId = `doc_${Date.now()}_${uidSeq++}`;
           const entry = await parsePdfEntry(docId, file.name, file.size, rawBytes, {
-            deferPreflight,
+            deferPreflight: deferPreflight || !shouldRunPreflight,
             onPageProgress: options?.onPageProgress
               ? (cur, total) => options.onPageProgress!(docIdx, pdfs.length, cur, total, file.name)
               : undefined
@@ -310,7 +312,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
             });
           }
 
-          void saveSourceDocBinary({ id: docId, name: file.name, size: file.size, rawBytes });
+          if (ui.autoSaveWorkspace) {
+            void saveSourceDocBinary({ id: docId, name: file.name, size: file.size, rawBytes });
+          }
         }
 
         set({
@@ -331,10 +335,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
         if (options?.enterReadMode && nextPages.length) {
           ui.setPillar("read");
-          ui.setReaderFocus(true);
+          if (ui.autoFocusOnExternalOpen) {
+            ui.setReaderFocus(true);
+          }
         }
 
-        if (deferPreflight && addedDocIds.length && ShibaPrepress?.runPrepressPreflight) {
+        if (deferPreflight && shouldRunPreflight && addedDocIds.length && ShibaPrepress?.runPrepressPreflight) {
           setTimeout(() => {
             void (async () => {
               for (const docId of addedDocIds) {
@@ -496,6 +502,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         const pendingPaths = await takePendingOpenFiles();
         if (pendingPaths.length) {
           await get().openPathsInReaderMode(pendingPaths, { replace: true });
+          return;
+        }
+
+        if (!useUiStore.getState().autoSaveWorkspace) {
+          set({ bootRestored: true });
           return;
         }
 
@@ -772,7 +783,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       try {
         if (s.pages.length) pushUndoSnapshot();
         const docId = `doc_${Date.now()}_${uidSeq++}`;
-        const entry = await parsePdfEntry(docId, fileName, bytes.byteLength, bytes);
+        const entry = await parsePdfEntry(docId, fileName, bytes.byteLength, bytes, {
+          deferPreflight: !ui.autoPreflightOnImport
+        });
 
         const nextDocs = new Map(s.sourceDocs);
         nextDocs.set(docId, entry);
@@ -790,7 +803,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
           });
         }
 
-        void saveSourceDocBinary({ id: docId, name: fileName, size: bytes.byteLength, rawBytes: bytes });
+        if (ui.autoSaveWorkspace) {
+          void saveSourceDocBinary({ id: docId, name: fileName, size: bytes.byteLength, rawBytes: bytes });
+        }
 
         set({
           sourceDocs: nextDocs,
@@ -860,9 +875,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       }
     },
 
-    exportSelectedImages: async (format = "png", dpi = 300) => {
+    exportSelectedImages: async (format, dpi) => {
       const s = get();
       const ui = useUiStore.getState();
+      const targetFormat = format ?? ui.defaultExportImgFormat;
+      const targetDpi = dpi ?? ui.defaultExportImgDpi;
       const selected = s.pages.filter((p) => p.selected);
       if (!selected.length) return;
 
@@ -870,7 +887,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       try {
         const firstDoc = s.sourceDocs.get(s.docOrder[0]);
         const stem = (firstDoc?.name || "ShibaPDF").replace(/\.pdf$/i, "");
-        const res = await ShibaConvert.exportSlotsAsImages(s.sourceDocs, selected, stem, format, dpi);
+        const res = await ShibaConvert.exportSlotsAsImages(s.sourceDocs, selected, stem, targetFormat, targetDpi);
         await saveBlobToDisk(res.blob, res.filename);
         ui.pushToast(
           ui.lang === "zh" ? `已导出 ${res.filename}` : `Exported ${res.filename}`,
