@@ -144,12 +144,19 @@ export function reconcilePdfJsWithNativeRuns(
         spCx <= nr.u + nr.uw + 0.004 &&
         spCy >= nr.v - 0.004 &&
         spCy <= nr.v + nr.vh + 0.004;
+      const sameBaseline = baseDist <= Math.max(sp.vh, nr.vh, 0.015) * 1.15;
+      const horizOverlap = Math.min(sp.u + sp.uw, nr.u + nr.uw) - Math.max(sp.u, nr.u);
 
-      if (overlap > 0.12 || centerInSp || spCenterInNr) {
+      if (overlap > 0.08 || centerInSp || spCenterInNr || (sameBaseline && horizOverlap > 0.001)) {
         const sizeRatio =
           Math.min(sp.fontPt, nr.font_pt) / Math.max(1, Math.max(sp.fontPt, nr.font_pt));
-        if (sizeRatio >= 0.72 && baseDist <= Math.max(sp.vh, nr.vh, 0.015) * 1.1) {
-          const score = overlap * 2 + (centerInSp ? 0.6 : 0) + (spCenterInNr ? 0.4 : 0) - baseDist * 4;
+        if (sizeRatio >= 0.55 && sameBaseline) {
+          const score =
+            overlap * 2 +
+            (centerInSp ? 0.6 : 0) +
+            (spCenterInNr ? 0.4 : 0) +
+            Math.max(0, horizOverlap) -
+            baseDist * 4;
           candidates.push({ run: nr, score });
         }
       }
@@ -450,6 +457,44 @@ export function groupLinesIntoParagraphs(
   }
 
   return blocks.sort((a, b) => a.baselineV - b.baselineV || a.u - b.u);
+}
+
+export function nativeRunsToEditableBlocks(
+  nativeRuns: NativeTextRun[],
+  pageWPt: number,
+  pageHPt: number,
+  mode: "paragraph" | "line" = "paragraph"
+): EditableTextBlock[] {
+  const spans: ReconciledSpan[] = nativeRuns.map((nr, idx) => ({
+    id: `pdfium_${nr.stream_key}_${nr.op_index}_${idx}`,
+    str: nr.text,
+    u: nr.u,
+    v: nr.v,
+    uw: nr.uw,
+    vh: nr.vh,
+    baselineV: nr.baseline_v,
+    fontPt: nr.font_pt || 12,
+    ascent: 0.86,
+    fontWeight: nr.font_weight || (nr.bold ? 700 : 400),
+    bold: Boolean(nr.bold),
+    italic: Boolean(nr.italic),
+    origFontName: nr.orig_font_name || "",
+    fontKey: nr.orig_font_name ? `orig:${nr.orig_font_name}` : "sans",
+    color: nr.color_hex || "#181817",
+    fillColor: nr.fill_color,
+    opacity: nr.opacity ?? 1,
+    charSpace: nr.char_space ?? 0,
+    horizScale: nr.horiz_scale ?? 100,
+    rotationDeg: nr.rotation_deg ?? 0,
+    opRefs: [{ stream_key: nr.stream_key, op_index: nr.op_index }],
+    maskRect: { u: nr.u, v: nr.v, uw: nr.uw, vh: nr.vh }
+  }));
+
+  const lines = groupSpansIntoLines(spans, pageWPt, pageHPt);
+  if (mode === "line") {
+    return lines.map(lineToSingleBlock);
+  }
+  return groupLinesIntoParagraphs(lines, pageWPt, pageHPt);
 }
 
 export function buildEditableTextBlocks(

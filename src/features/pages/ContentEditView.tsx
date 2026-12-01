@@ -44,24 +44,63 @@ import {
   ensureNativeFontFaceLoaded,
   exportVectorEditedPdf,
   extractNativePageText,
+  getPdfEngineInfo,
   listNativeFonts,
   matchNativeFont,
   NativeFontEntry,
   PdfColor,
   registerPdfDocInEngine,
   releasePdfDocFromEngine,
+  renderNativePagePreview,
   stripPageTextForPreview,
   TextOpRef,
   VectorPageEdits,
   VectorTextItem
 } from "@/core/native-pdf-edit";
-import { buildEditableTextBlocks, EditableTextBlock } from "@/core/text-layout";
+import { buildEditableTextBlocks, EditableTextBlock, nativeRunsToEditableBlocks } from "@/core/text-layout";
 import { isTauriDesktop, openFilesWithPicker, saveBlobToDisk } from "@/platform/files";
 import { useUiStore } from "@/store/useUiStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 
 const MM_TO_PT = 72.0 / 25.4;
 const PT_TO_MM = 25.4 / 72.0;
+
+async function pngBytesToCanvas(pngBytes: Uint8Array): Promise<HTMLCanvasElement> {
+  const copy = new Uint8Array(pngBytes.byteLength);
+  copy.set(pngBytes);
+  const blob = new Blob([copy], { type: "image/png" });
+  const canvas = document.createElement("canvas");
+
+  if (typeof createImageBitmap === "function") {
+    const bitmap = await createImageBitmap(blob);
+    try {
+      canvas.width = Math.max(1, bitmap.width);
+      canvas.height = Math.max(1, bitmap.height);
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(bitmap, 0, 0);
+      return canvas;
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Failed to decode PDFium PNG preview"));
+      el.src = url;
+    });
+    canvas.width = Math.max(1, img.naturalWidth || img.width);
+    canvas.height = Math.max(1, img.naturalHeight || img.height);
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    return canvas;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 
 interface TextEditItem {
   id: string;
@@ -386,13 +425,15 @@ export function ContentEditView() {
   const [placingNewText, setPlacingNewText] = useState(false);
   const [marqueeBox, setMarqueeBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [cleanBgVersion, setCleanBgVersion] = useState(0);
+  const [pdfiumReady, setPdfiumReady] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const inlineEditorRef = useRef<HTMLDivElement | null>(null);
   const suppressNextStageClickRef = useRef(false);
-  const strippedBgCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const strippedBgCacheRef = useRef<Map<string, { canvas: HTMLCanvasElement; strippedCount: number }>>(new Map());
   const dragRef = useRef<{
     kind: "text" | "img" | "resize-img" | "resize-text";
     id: string;
@@ -444,6 +485,13 @@ export function ContentEditView() {
   useEffect(() => {
     let cancelled = false;
     if (isDesktopEngine) {
+      void getPdfEngineInfo()
+        .then((info) => {
+          if (!cancelled) {
+            setPdfiumReady(info.backend === "pdfium" && info.available);
+          }
+        })
+        .catch(() => {});
       void listNativeFonts().then((list) => {
         if (!cancelled && list.length) {
           setNativeFonts(list);
@@ -538,74 +586,200 @@ export function ContentEditView() {
     setEditingTextId(null);
   }, [safeIdx]);
 
-  // Stable signature of natively stripped operators on the active slot
-  const strippedTargets = edits
-    .filter((ed) => (ed.modified || ed.isDeleted) && ed.opRefs && ed.opRefs.length > 0)
+  // Stable signatures of natively stripped operators (decoupled from text edits so typing never cancels render)
+  const buildStrippedTargetsKey = (
+    list: Array<{ op_refs: TextOpRef[]; fallback_rect: { u: number; v: number; uw: number; vh: number } | null }>
+  ) =>
+    list
+      .map((t) =>
+        t.op_refs.length
+          ? t.op_refs.map((r) => `${r.stream_key}:${r.op_index}`).join(",")
+          : t.fallback_rect
+            ? `rect:${t.fallback_rect.u.toFixed(4)},${t.fallback_rect.v.toFixed(4)},${t.fallback_rect.uw.toFixed(4)},${t.fallback_rect.vh.toFixed(4)}`
+            : ""
+      )
+      .filter(Boolean)
+      .join("|");
+
+  const activeStrippedTargets = edits
+    .filter((ed) => (ed.modified || ed.isDeleted) && ((ed.opRefs && ed.opRefs.length > 0) || ed.isStrippedNative))
     .map((ed) => ({
-      op_refs: ed.opRefs!,
+      op_refs: ed.opRefs || [],
       fallback_rect: ed.origRect || null
     }));
-  const strippedTargetsKey = strippedTargets
-    .map((t) => t.op_refs.map((r) => `${r.stream_key}:${r.op_index}`).join(","))
-    .join("|");
+  const activeStrippedKey = buildStrippedTargetsKey(activeStrippedTargets);
+
+  const prewarmTargets = (() => {
+    const base = [...activeStrippedTargets];
+    if (editingTextId) {
+      const activeEd = edits.find((ed) => ed.id === editingTextId);
+      if (
+        activeEd &&
+        activeEd.modified === false &&
+        !activeEd.isDeleted &&
+        ((activeEd.opRefs && activeEd.opRefs.length > 0) || activeEd.isStrippedNative)
+      ) {
+        base.push({
+          op_refs: activeEd.opRefs || [],
+          fallback_rect: activeEd.origRect || null
+        });
+      }
+    }
+    return base;
+  })();
+  const prewarmKey = buildStrippedTargetsKey(prewarmTargets);
+
+  const engineKey = pdfiumReady ? "pdfium" : "lopdf";
+  const basePdfiumCacheKey =
+    pdfiumReady && slot ? `${slot.docId}_${slot.origIdx}_${slot.extraRot}_pdfium_base` : "";
+  const activeCleanCacheKey =
+    slot && activeStrippedKey ? `${slot.docId}_${slot.origIdx}_${slot.extraRot}_${engineKey}_${activeStrippedKey}` : "";
+  const activeCleanEntry =
+    isDesktopEngine && activeCleanCacheKey ? strippedBgCacheRef.current.get(activeCleanCacheKey) : undefined;
+  const hasVerifiedCleanBg = Boolean(activeCleanEntry && activeCleanEntry.strippedCount > 0);
+
+  // Dedicated stripped-background renderer & pre-warmer (never re-runs on keystrokes)
+  useEffect(() => {
+    if (!isDesktopEngine || !slot) return;
+    const doc = sourceDocs.get(slot.docId);
+    if (!doc) return;
+    let cancelled = false;
+    const targetWidthPx = Math.max(480, Math.min(1080, Math.round(pageWPt * 1.8)));
+
+    const ensureBasePdfiumRendered = async () => {
+      if (!pdfiumReady || !basePdfiumCacheKey) return;
+      if (strippedBgCacheRef.current.has(basePdfiumCacheKey)) return;
+
+      const ok = await registerPdfDocInEngine(doc.id, doc.rawBytes);
+      if (!ok || cancelled) return;
+
+      const res = await renderNativePagePreview(doc.id, slot.origIdx, slot.extraRot, targetWidthPx, []);
+      if (!res || cancelled) return;
+
+      try {
+        const canvas = await pngBytesToCanvas(res.pngBytes);
+        if (cancelled) return;
+        if (strippedBgCacheRef.current.size > 24) {
+          strippedBgCacheRef.current.clear();
+        }
+        strippedBgCacheRef.current.set(basePdfiumCacheKey, {
+          canvas,
+          strippedCount: 0
+        });
+        setCleanBgVersion((v) => v + 1);
+      } catch (err) {
+        console.warn("[ShibaPDF] PDFium base PNG decode failed:", err);
+      }
+    };
+
+    const renderAndCache = async (
+      key: string,
+      targets: Array<{ op_refs: TextOpRef[]; fallback_rect: { u: number; v: number; uw: number; vh: number } | null }>
+    ) => {
+      if (!key || !targets.length) return;
+      const cacheKey = `${slot.docId}_${slot.origIdx}_${slot.extraRot}_${engineKey}_${key}`;
+      if (strippedBgCacheRef.current.has(cacheKey)) return;
+
+      const ok = await registerPdfDocInEngine(doc.id, doc.rawBytes);
+      if (!ok || cancelled) return;
+
+      if (pdfiumReady) {
+        const pngRes = await renderNativePagePreview(doc.id, slot.origIdx, slot.extraRot, targetWidthPx, targets);
+        if (cancelled) return;
+        if (pngRes) {
+          try {
+            const canvas = await pngBytesToCanvas(pngRes.pngBytes);
+            if (cancelled) return;
+            if (strippedBgCacheRef.current.size > 24) {
+              strippedBgCacheRef.current.clear();
+            }
+            strippedBgCacheRef.current.set(cacheKey, {
+              canvas,
+              strippedCount: pngRes.strippedCount
+            });
+            setCleanBgVersion((v) => v + 1);
+            return;
+          } catch (err) {
+            console.warn("[ShibaPDF] PDFium stripped PNG decode failed:", err);
+          }
+        }
+      }
+
+      const stripped = await stripPageTextForPreview(doc.id, slot.origIdx, targets);
+      if (!stripped || cancelled) return;
+
+      let tempPdfDoc: any = null;
+      try {
+        tempPdfDoc = await pdfjsLib.getDocument({ data: stripped.bytes.slice() }).promise;
+        if (cancelled) return;
+        const pg = await tempPdfDoc.getPage(slot.origIdx + 1);
+        const totalRot = ((doc.origPages[slot.origIdx]?.rot || 0) + slot.extraRot) % 360;
+        const vp1 = pg.getViewport({ scale: 1, rotation: totalRot });
+        const targetScale = Math.min(1080 / Math.max(vp1.width, 1), 1.8);
+        const vp = pg.getViewport({ scale: targetScale, rotation: totalRot });
+        const off = document.createElement("canvas");
+        off.width = Math.max(1, Math.round(vp.width));
+        off.height = Math.max(1, Math.round(vp.height));
+        const octx = off.getContext("2d")!;
+        octx.fillStyle = "#ffffff";
+        octx.fillRect(0, 0, off.width, off.height);
+        await pg.render({ canvasContext: octx, viewport: vp }).promise;
+        if (cancelled) return;
+        if (strippedBgCacheRef.current.size > 24) {
+          strippedBgCacheRef.current.clear();
+        }
+        strippedBgCacheRef.current.set(cacheKey, {
+          canvas: off,
+          strippedCount: stripped.strippedCount
+        });
+        setCleanBgVersion((v) => v + 1);
+      } catch (err) {
+        console.warn("[ShibaPDF] Stripped preview render failed:", err);
+      } finally {
+        if (tempPdfDoc && typeof tempPdfDoc.destroy === "function") {
+          try {
+            void tempPdfDoc.destroy();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+
+    void (async () => {
+      if (pdfiumReady) {
+        await ensureBasePdfiumRendered();
+      }
+      if (!cancelled && activeStrippedKey) {
+        await renderAndCache(activeStrippedKey, activeStrippedTargets);
+      }
+      if (!cancelled && prewarmKey && prewarmKey !== activeStrippedKey) {
+        await renderAndCache(prewarmKey, prewarmTargets);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slot?.docId, slot?.origIdx, slot?.extraRot, activeStrippedKey, prewarmKey, isDesktopEngine, pdfiumReady, pageWPt, sourceDocs]);
 
   // Render base (or truly stripped clean-background) PDF page + image edits + rich typography text edits onto canvas
   useEffect(() => {
     if (!slot) return;
     let cancelled = false;
     void (async () => {
-      let baseCv = await getSlotPreviewCanvas(safeIdx);
+      const cachedClean =
+        isDesktopEngine && activeCleanCacheKey
+          ? strippedBgCacheRef.current.get(activeCleanCacheKey)?.canvas
+          : undefined;
+      const cachedPdfiumBase =
+        pdfiumReady && basePdfiumCacheKey
+          ? strippedBgCacheRef.current.get(basePdfiumCacheKey)?.canvas
+          : undefined;
+      const baseCv = cachedClean || cachedPdfiumBase || (await getSlotPreviewCanvas(safeIdx));
       if (cancelled || !baseCv || !canvasRef.current) return;
 
-      const doc = sourceDocs.get(slot.docId);
-      if (isDesktopEngine && doc && strippedTargetsKey) {
-        const cacheKey = `${slot.docId}_${slot.origIdx}_${slot.extraRot}_${strippedTargetsKey}`;
-        let cleanCv = strippedBgCacheRef.current.get(cacheKey);
-        if (!cleanCv) {
-          const ok = await registerPdfDocInEngine(doc.id, doc.rawBytes);
-          if (ok && !cancelled) {
-            const strippedBytes = await stripPageTextForPreview(doc.id, slot.origIdx, strippedTargets);
-            if (strippedBytes && !cancelled) {
-              let tempPdfDoc: any = null;
-              try {
-                tempPdfDoc = await pdfjsLib.getDocument({ data: strippedBytes.slice() }).promise;
-                const pg = await tempPdfDoc.getPage(slot.origIdx + 1);
-                const totalRot = ((doc.origPages[slot.origIdx]?.rot || 0) + slot.extraRot) % 360;
-                const vp1 = pg.getViewport({ scale: 1, rotation: totalRot });
-                const targetScale = Math.min(1080 / Math.max(vp1.width, 1), 1.8);
-                const vp = pg.getViewport({ scale: targetScale, rotation: totalRot });
-                const off = document.createElement("canvas");
-                off.width = Math.max(1, Math.round(vp.width));
-                off.height = Math.max(1, Math.round(vp.height));
-                const octx = off.getContext("2d")!;
-                octx.fillStyle = "#ffffff";
-                octx.fillRect(0, 0, off.width, off.height);
-                await pg.render({ canvasContext: octx, viewport: vp }).promise;
-                if (strippedBgCacheRef.current.size > 24) {
-                  strippedBgCacheRef.current.clear();
-                }
-                strippedBgCacheRef.current.set(cacheKey, off);
-                cleanCv = off;
-              } catch (err) {
-                console.warn("[ShibaPDF] Stripped preview render failed:", err);
-              } finally {
-                if (tempPdfDoc && typeof tempPdfDoc.destroy === "function") {
-                  try {
-                    void tempPdfDoc.destroy();
-                  } catch {
-                    // ignore
-                  }
-                }
-              }
-            }
-          }
-        }
-        if (cleanCv && !cancelled) {
-          baseCv = cleanCv;
-        }
-      }
-
-      if (cancelled || !canvasRef.current) return;
       const dst = canvasRef.current;
       dst.width = baseCv.width;
       dst.height = baseCv.height;
@@ -629,7 +803,8 @@ export function ContentEditView() {
         // Keep pristine clicked original PDF text untouched until user modifies it
         if (ed.origSpanId && ed.modified === false) return;
 
-        if (ed.maskBg && ed.origRect) {
+        const needsFallbackMask = Boolean(ed.maskBg || (ed.isStrippedNative && !hasVerifiedCleanBg));
+        if (needsFallbackMask && ed.origRect) {
           ctx.fillStyle = ed.bgColor || "#ffffff";
           ctx.fillRect(
             ed.origRect.u * dst.width - 1,
@@ -666,7 +841,7 @@ export function ContentEditView() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [safeIdx, slot, edits, imgEdits, editingTextId, pageWPt, strippedTargetsKey, isDesktopEngine, sourceDocs, getSlotPreviewCanvas]);
+  }, [safeIdx, slot, edits, imgEdits, editingTextId, pageWPt, activeCleanCacheKey, basePdfiumCacheKey, cleanBgVersion, hasVerifiedCleanBg, isDesktopEngine, pdfiumReady, getSlotPreviewCanvas]);
 
   // Extract clickable PDF text blocks (with Rust graphics-state enrichment + paragraph reflow) & image hotspots
   useEffect(() => {
@@ -694,7 +869,10 @@ export function ContentEditView() {
         ]);
         if (cancelled) return;
 
-        const blocks = buildEditableTextBlocks(spans || [], nativeRuns || [], pageWPt, pageHPt, layoutMode);
+        const blocks =
+          pdfiumReady && nativeRuns && nativeRuns.length > 0
+            ? nativeRunsToEditableBlocks(nativeRuns, pageWPt, pageHPt, layoutMode)
+            : buildEditableTextBlocks(spans || [], nativeRuns || [], pageWPt, pageHPt, layoutMode);
         setTextSpans(blocks);
         setOrigImages(imgs || []);
 
@@ -749,7 +927,7 @@ export function ContentEditView() {
     return () => {
       cancelled = true;
     };
-  }, [slot?.docId, slot?.origIdx, sourceDocs, pageWPt, pageHPt, layoutMode, isDesktopEngine]);
+  }, [slot?.docId, slot?.origIdx, sourceDocs, pageWPt, pageHPt, layoutMode, isDesktopEngine, pdfiumReady]);
 
   const handleLoadSystemFonts = async () => {
     if (isDesktopEngine) {
@@ -840,11 +1018,11 @@ export function ContentEditView() {
     const exactV = Math.max(0, (block.baselineV * stageCssH - baseOffPx) / Math.max(1, stageCssH));
 
     const canNativeStrip = isDesktopEngine && block.opRefs.length > 0;
-    const sampled = !canNativeStrip ? sampleColorsAroundRect(canvasRef.current, block.maskRect) : null;
+    const sampled = sampleColorsAroundRect(canvasRef.current, block.maskRect);
     const fgColor =
       block.fillColor || (block.color && block.color !== "#181817")
         ? block.color
-        : sampled?.fg || "#181817";
+        : sampled.fg || "#181817";
 
     return {
       id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -871,7 +1049,7 @@ export function ContentEditView() {
       boxWidthU: block.isMultiLine ? block.boxWidthU : undefined,
       isMultiLine: block.isMultiLine,
       maskBg: !canNativeStrip,
-      bgColor: sampled?.bg || "#ffffff",
+      bgColor: sampled.bg || "#ffffff",
       origRect: block.maskRect,
       opRefs: block.opRefs,
       modified: false,
@@ -1856,9 +2034,9 @@ export function ContentEditView() {
                   : isEditing
                     ? ed.maskBg
                       ? ed.bgColor || "#ffffff"
-                      : ed.isStrippedNative
+                      : ed.isStrippedNative && hasVerifiedCleanBg
                         ? "transparent"
-                        : "rgba(255, 255, 255, 0.85)"
+                        : ed.bgColor || "#ffffff"
                     : isSel
                       ? "var(--accent-soft)"
                       : "transparent";
@@ -2224,8 +2402,8 @@ export function ContentEditView() {
                     }}
                   >
                     {lang === "zh"
-                      ? `内容流原生直编 · 无遮罩 · 矢量导出${selectedText.fillColor?.space === "cmyk" ? " · 保留 CMYK" : ""}`
-                      : `Native Stream Direct Edit · Zero Mask · Vector Export${selectedText.fillColor?.space === "cmyk" ? " · CMYK" : ""}`}
+                      ? `${pdfiumReady ? "Google PDFium 原生直编 · 零遮罩" : "内容流原生直编 · 无遮罩"} · 矢量导出${selectedText.fillColor?.space === "cmyk" ? " · 保留 CMYK" : ""}`
+                      : `${pdfiumReady ? "Google PDFium Direct Edit · Zero Mask" : "Native Stream Direct Edit · Zero Mask"} · Vector Export${selectedText.fillColor?.space === "cmyk" ? " · CMYK" : ""}`}
                   </div>
                 )}
 

@@ -214,6 +214,28 @@ export async function releasePdfDocFromEngine(docId: string): Promise<void> {
   }
 }
 
+export interface PdfEngineInfo {
+  backend: "pdfium" | "lopdf" | "web";
+  available: boolean;
+}
+
+export interface NativePngPreviewResult {
+  pngBytes: Uint8Array;
+  width: number;
+  height: number;
+  strippedCount: number;
+}
+
+export async function getPdfEngineInfo(): Promise<PdfEngineInfo> {
+  if (!isTauriDesktop()) return { backend: "web", available: false };
+  try {
+    const invoke = await getTauriInvoke();
+    return await invoke<PdfEngineInfo>("get_pdf_engine_info");
+  } catch {
+    return { backend: "lopdf", available: false };
+  }
+}
+
 export async function extractNativePageText(docId: string, pageIndex: number): Promise<NativeTextRun[]> {
   if (!isTauriDesktop() || !docId) return [];
   try {
@@ -229,11 +251,46 @@ export async function extractNativePageText(docId: string, pageIndex: number): P
   }
 }
 
+export async function renderNativePagePreview(
+  docId: string,
+  pageIndex: number,
+  extraRot: number,
+  targetWidthPx: number,
+  targets: TextRemovalTarget[]
+): Promise<NativePngPreviewResult | null> {
+  if (!isTauriDesktop() || !docId) return null;
+  try {
+    const invoke = await getTauriInvoke();
+    const buf = await invoke<ArrayBuffer>("render_native_page_preview", {
+      docId,
+      pageIndex,
+      extraRot,
+      targetWidthPx,
+      targets
+    });
+    if (!buf || buf.byteLength < 12) return null;
+    const view = new DataView(buf);
+    const strippedCount = view.getUint32(0, true);
+    const width = view.getUint32(4, true);
+    const height = view.getUint32(8, true);
+    const pngBytes = new Uint8Array(buf, 12);
+    return { pngBytes, width, height, strippedCount };
+  } catch (err) {
+    console.warn("[ShibaPDF] render_native_page_preview failed:", err);
+    return null;
+  }
+}
+
+export interface StrippedPreviewResult {
+  bytes: Uint8Array;
+  strippedCount: number;
+}
+
 export async function stripPageTextForPreview(
   docId: string,
   pageIndex: number,
   targets: TextRemovalTarget[]
-): Promise<Uint8Array | null> {
+): Promise<StrippedPreviewResult | null> {
   if (!isTauriDesktop() || !docId || !targets.length) return null;
   try {
     const invoke = await getTauriInvoke();
@@ -242,7 +299,11 @@ export async function stripPageTextForPreview(
       pageIndex,
       targets
     });
-    return new Uint8Array(buf);
+    if (!buf || buf.byteLength < 4) return null;
+    const view = new DataView(buf);
+    const strippedCount = view.getUint32(0, true);
+    const bytes = new Uint8Array(buf, 4);
+    return { bytes, strippedCount };
   } catch (err) {
     console.warn("[ShibaPDF] strip_page_text_for_preview failed:", err);
     return null;

@@ -8,6 +8,8 @@ dist-offline/
 src-tauri/target/
 src-tauri/thumb-provider/target/
 src-tauri/resources/*.dll
+src-tauri/resources/*.dylib
+src-tauri/resources/*.so
 
 # OS & Editor
 .DS_Store

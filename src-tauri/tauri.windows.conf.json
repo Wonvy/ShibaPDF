@@ -1,9 +1,10 @@
 {
   "build": {
-    "beforeDevCommand": "node scripts/build-win-thumb.mjs && npm run dev"
+    "beforeDevCommand": "node scripts/fetch-pdfium.mjs && node scripts/build-win-thumb.mjs && npm run dev"
   },
   "bundle": {
     "resources": {
+      "resources/pdfium.dll": "pdfium.dll",
       "resources/shibapdf_thumb.dll": "shibapdf_thumb.dll"
     },
     "windows": {

@@ -3,6 +3,7 @@ import {
   buildEditableTextBlocks,
   groupLinesIntoParagraphs,
   groupSpansIntoLines,
+  nativeRunsToEditableBlocks,
   reconcilePdfJsWithNativeRuns,
   type RawPdfJsSpan
 } from "@/core/text-layout";
@@ -247,5 +248,95 @@ describe("Smart PDF Text Layout & Reflow Engine", () => {
     const paras = groupLinesIntoParagraphs(lines, PAGE_W, PAGE_H);
     expect(paras).toHaveLength(1);
     expect(paras[0].textAlign).toBe("center");
+  });
+
+  it("builds authoritative editable blocks directly from Google PDFium NativeTextRuns", () => {
+    const k100: NativeTextRun["fill_color"] = { space: "cmyk", c: 0, m: 0, y: 0, k: 1 };
+    const pdfiumRuns: NativeTextRun[] = [
+      {
+        stream_key: "pdfium",
+        op_index: 0,
+        text: "PDFium Authoritative Heading",
+        u: 0.1,
+        v: 0.08,
+        uw: 0.42,
+        vh: 0.032,
+        baseline_v: 0.105,
+        font_pt: 24,
+        orig_font_name: "SimHei",
+        font_weight: 700,
+        bold: true,
+        italic: false,
+        color_hex: "#000000",
+        fill_color: k100,
+        opacity: 1,
+        char_space: 0,
+        horiz_scale: 100,
+        rotation_deg: 0,
+        render_mode: 0
+      },
+      {
+        stream_key: "pdfium",
+        op_index: 1,
+        text: "First body line with exact object tracking",
+        u: 0.1,
+        v: 0.16,
+        uw: 0.56,
+        vh: 0.016,
+        baseline_v: 0.172,
+        font_pt: 12,
+        orig_font_name: "Microsoft YaHei",
+        font_weight: 400,
+        bold: false,
+        italic: false,
+        color_hex: "#000000",
+        fill_color: k100,
+        opacity: 1,
+        char_space: 0,
+        horiz_scale: 100,
+        rotation_deg: 0,
+        render_mode: 0
+      },
+      {
+        stream_key: "pdfium",
+        op_index: 2,
+        text: "Second body line merged into same paragraph.",
+        u: 0.1,
+        v: 0.1814,
+        uw: 0.52,
+        vh: 0.016,
+        baseline_v: 0.1934,
+        font_pt: 12,
+        orig_font_name: "Microsoft YaHei",
+        font_weight: 400,
+        bold: false,
+        italic: false,
+        color_hex: "#000000",
+        fill_color: k100,
+        opacity: 1,
+        char_space: 0,
+        horiz_scale: 100,
+        rotation_deg: 0,
+        render_mode: 0
+      }
+    ];
+
+    const paraBlocks = nativeRunsToEditableBlocks(pdfiumRuns, PAGE_W, PAGE_H, "paragraph");
+    expect(paraBlocks).toHaveLength(2);
+    expect(paraBlocks[0].isMultiLine).toBe(false);
+    expect(paraBlocks[0].boxWidthU).toBeUndefined();
+    expect(paraBlocks[0].opRefs).toEqual([{ stream_key: "pdfium", op_index: 0 }]);
+
+    expect(paraBlocks[1].isMultiLine).toBe(true);
+    expect(paraBlocks[1].boxWidthU).toBeCloseTo(0.56, 3);
+    expect(paraBlocks[1].opRefs).toEqual([
+      { stream_key: "pdfium", op_index: 1 },
+      { stream_key: "pdfium", op_index: 2 }
+    ]);
+    expect(paraBlocks[1].fillColor).toEqual(k100);
+
+    const lineBlocks = nativeRunsToEditableBlocks(pdfiumRuns, PAGE_W, PAGE_H, "line");
+    expect(lineBlocks).toHaveLength(3);
+    expect(lineBlocks.every((b) => !b.isMultiLine && b.boxWidthU === undefined)).toBe(true);
   });
 });

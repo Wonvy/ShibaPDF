@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ShibaPDF",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "identifier": "io.github.wonvy.shibapdf",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "node scripts/fetch-pdfium.mjs && npm run dev",
     "devUrl": "http://127.0.0.1:4173",
-    "beforeBuildCommand": "npm run build && node scripts/build-win-thumb.mjs",
+    "beforeBuildCommand": "node scripts/fetch-pdfium.mjs && npm run build && node scripts/build-win-thumb.mjs",
     "frontendDist": "../dist"
   },
   "app": {

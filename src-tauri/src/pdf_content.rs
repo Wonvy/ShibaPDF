@@ -815,12 +815,24 @@ fn transform_pt(m: [f64; 6], x: f64, y: f64) -> (f64, f64) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 
-fn compute_text_op_advance(op: &Operation, gs: &GraphicsState, font: Option<&ParsedPdfFont>) -> (String, f64) {
+fn compute_text_op_advance(op: &Operation, gs: &GraphicsState, font: Option<&ParsedPdfFont>) -> (String, f64, usize) {
     let scale_h = gs.horiz_scale / 100.0;
     let mut text = String::new();
     let mut tx_advance = 0.0;
+    let mut raw_units = 0usize;
+    let is_two_byte = font
+        .map(|f| f.is_two_byte || f.code_bytes == 2)
+        .unwrap_or(false);
 
-    let process_str = |bytes: &[u8], txt: &mut String, dx: &mut f64| {
+    let process_str = |bytes: &[u8], txt: &mut String, dx: &mut f64, units: &mut usize| {
+        if bytes.is_empty() {
+            return;
+        }
+        *units += if is_two_byte {
+            (bytes.len() / 2).max(1)
+        } else {
+            bytes.len()
+        };
         let (decoded, w1000) = decode_pdf_bytes_with_font(bytes, font);
         let char_count = decoded.chars().count();
         let space_count = decoded.chars().filter(|&c| c == ' ').count();
@@ -832,12 +844,12 @@ fn compute_text_op_advance(op: &Operation, gs: &GraphicsState, font: Option<&Par
     match op.operator.as_str() {
         "Tj" | "'" => {
             if let Some(Object::String(bytes, _)) = op.operands.first() {
-                process_str(bytes, &mut text, &mut tx_advance);
+                process_str(bytes, &mut text, &mut tx_advance, &mut raw_units);
             }
         }
         "\"" => {
             if let Some(Object::String(bytes, _)) = op.operands.get(2) {
-                process_str(bytes, &mut text, &mut tx_advance);
+                process_str(bytes, &mut text, &mut tx_advance, &mut raw_units);
             }
         }
         "TJ" => {
@@ -845,7 +857,7 @@ fn compute_text_op_advance(op: &Operation, gs: &GraphicsState, font: Option<&Par
                 for item in items {
                     match item {
                         Object::String(bytes, _) => {
-                            process_str(bytes, &mut text, &mut tx_advance);
+                            process_str(bytes, &mut text, &mut tx_advance, &mut raw_units);
                         }
                         num => {
                             if let Some(adj) = obj_to_f64(num) {
@@ -859,7 +871,7 @@ fn compute_text_op_advance(op: &Operation, gs: &GraphicsState, font: Option<&Par
         _ => {}
     }
 
-    (text, tx_advance)
+    (text, tx_advance, raw_units)
 }
 
 fn update_color_from_op(op: &Operation, gs: &mut GraphicsState) {
@@ -939,6 +951,8 @@ fn walk_stream_extract(
     stream_key: &str,
     content_bytes: &[u8],
     res_dict: Option<&Dictionary>,
+    parent_fonts: Option<&HashMap<String, ParsedPdfFont>>,
+    parent_alphas: Option<&HashMap<String, f64>>,
     page_info: &PageBoxInfo,
     init_gs: GraphicsState,
     visited_xobj: &mut HashSet<ObjectId>,
@@ -948,8 +962,10 @@ fn walk_stream_extract(
         return;
     };
 
-    let fonts = load_resource_fonts(doc, res_dict);
-    let gs_alphas = load_resource_extgstate_alpha(doc, res_dict);
+    let mut fonts = parent_fonts.cloned().unwrap_or_default();
+    fonts.extend(load_resource_fonts(doc, res_dict));
+    let mut gs_alphas = parent_alphas.cloned().unwrap_or_default();
+    gs_alphas.extend(load_resource_extgstate_alpha(doc, res_dict));
 
     let mut stack: Vec<GraphicsState> = Vec::new();
     let mut gs = init_gs;
@@ -1074,7 +1090,7 @@ fn walk_stream_extract(
                 }
 
                 let font_opt = fonts.get(&gs.font_name);
-                let (text, tx_adv) = compute_text_op_advance(op, &gs, font_opt);
+                let (text, tx_adv, raw_units) = compute_text_op_advance(op, &gs, font_opt);
 
                 // Text Rendering Matrix: Trm = Tlm/Tm * [fs*Tz, 0, 0, fs, 0, rise] -> CTM * Tm
                 let trm = mul_mat(gs.ctm, tm);
@@ -1092,7 +1108,7 @@ fn walk_stream_extract(
                 let adv_ts = if tx_adv.abs() > 0.01 {
                     tx_adv
                 } else {
-                    (text.chars().count().max(1) as f64) * fs * 0.5
+                    (raw_units.max(text.chars().count()).max(1) as f64) * fs * 0.55
                 };
                 let corners = [
                     transform_pt(trm, 0.0, rise - desc * fs),
@@ -1116,7 +1132,8 @@ fn walk_stream_extract(
                 let (bx, by) = transform_pt(trm, 0.0, rise);
                 let (_bu, bv) = pdf_point_to_visual_norm(bx, by, page_info);
 
-                if !text.trim().is_empty() && gs.render_mode != 3 {
+                let is_only_decoded_ws = !text.is_empty() && text.trim().is_empty();
+                if raw_units > 0 && !is_only_decoded_ws && gs.render_mode != 3 {
                     let eff_color = if gs.render_mode == 1 {
                         gs.stroke_color.clone()
                     } else {
@@ -1198,6 +1215,8 @@ fn walk_stream_extract(
                                             &child_key,
                                             &xbytes,
                                             child_res,
+                                            Some(&fonts),
+                                            Some(&gs_alphas),
                                             page_info,
                                             child_gs,
                                             visited_xobj,
@@ -1243,6 +1262,8 @@ pub fn extract_page_text_runs(doc: &Document, page_index: usize) -> Result<Vec<N
         "page",
         &content_bytes,
         res_dict,
+        None,
+        None,
         &page_info,
         GraphicsState::default(),
         &mut visited,
@@ -1255,10 +1276,12 @@ fn strip_ops_from_stream_bytes(
     doc: &Document,
     raw_bytes: &[u8],
     res_dict: Option<&Dictionary>,
+    parent_res_dict: Option<&Dictionary>,
     kill_indices: &HashSet<usize>,
 ) -> Result<(Vec<u8>, usize), String> {
     let content = Content::decode(raw_bytes).map_err(|e| format!("Content decode failed: {e}"))?;
-    let fonts = load_resource_fonts(doc, res_dict);
+    let mut fonts = load_resource_fonts(doc, parent_res_dict);
+    fonts.extend(load_resource_fonts(doc, res_dict));
     let mut gs = GraphicsState::default();
     let mut stack: Vec<GraphicsState> = Vec::new();
     let mut in_text = false;
@@ -1351,7 +1374,7 @@ fn strip_ops_from_stream_bytes(
             }
             "Tj" | "TJ" if in_text && is_kill => {
                 let font_opt = fonts.get(&gs.font_name);
-                let (_, adv) = compute_text_op_advance(&op, &gs, font_opt);
+                let (_, adv, _) = compute_text_op_advance(&op, &gs, font_opt);
                 pending_dx += adv;
                 stripped_count += 1;
             }
@@ -1510,81 +1533,51 @@ fn replace_xobj_ref_in_page_tree(
     }
 }
 
-pub fn strip_text_ops_in_doc(
-    doc: &mut Document,
+fn collect_fallback_stream_targets(
+    doc: &Document,
     page_index: usize,
-    targets: &[TextRemovalTarget],
+    fallback_rects: &[NormRect],
+    by_stream: &mut HashMap<String, HashSet<usize>>,
+) {
+    if fallback_rects.is_empty() {
+        return;
+    }
+    if let Ok(runs) = extract_page_text_runs(doc, page_index) {
+        for run in runs {
+            let cx = run.u + run.uw * 0.5;
+            let cy = run.v + run.vh * 0.5;
+            if fallback_rects.iter().any(|r| {
+                let v_pad = if r.vh > 0.008 { r.vh * 0.1 } else { 0.0 };
+                cx >= r.u - 0.004
+                    && cx <= r.u + r.uw + 0.004
+                    && cy >= r.v + v_pad
+                    && cy <= r.v + r.vh - v_pad
+            }) {
+                by_stream
+                    .entry(run.stream_key)
+                    .or_default()
+                    .insert(run.op_index);
+            }
+        }
+    }
+}
+
+fn execute_strip_by_stream(
+    doc: &mut Document,
+    page_id: ObjectId,
+    mut by_stream: HashMap<String, HashSet<usize>>,
 ) -> Result<usize, String> {
-    if targets.is_empty() {
-        return Ok(0);
-    }
-    let page_id = get_page_object_id(doc, page_index)?;
-
-    let mut page_xobj_ids = HashSet::new();
-    collect_xobj_refs_on_page(doc, page_id, &mut page_xobj_ids);
-
-    let mut by_stream: HashMap<String, HashSet<usize>> = HashMap::new();
-    let mut fallback_rects: Vec<NormRect> = Vec::new();
-
-    for tgt in targets {
-        if !tgt.op_refs.is_empty() {
-            let mut has_stale_xobj = false;
-            for r in &tgt.op_refs {
-                if r.stream_key == "page" {
-                    by_stream
-                        .entry(r.stream_key.clone())
-                        .or_default()
-                        .insert(r.op_index);
-                } else if let Some(xid) = parse_xobj_key(&r.stream_key) {
-                    if page_xobj_ids.contains(&xid) {
-                        by_stream
-                            .entry(r.stream_key.clone())
-                            .or_default()
-                            .insert(r.op_index);
-                    } else {
-                        has_stale_xobj = true;
-                    }
-                }
-            }
-            if has_stale_xobj {
-                if let Some(rect) = &tgt.fallback_rect {
-                    fallback_rects.push(rect.clone());
-                }
-            }
-        } else if let Some(rect) = &tgt.fallback_rect {
-            fallback_rects.push(rect.clone());
-        }
-    }
-
-    if !fallback_rects.is_empty() {
-        if let Ok(runs) = extract_page_text_runs(doc, page_index) {
-            for run in runs {
-                let cx = run.u + run.uw * 0.5;
-                let cy = run.v + run.vh * 0.5;
-                if fallback_rects
-                    .iter()
-                    .any(|r| cx >= r.u - 0.004 && cx <= r.u + r.uw + 0.004 && cy >= r.v - 0.004 && cy <= r.v + r.vh + 0.004)
-                {
-                    by_stream
-                        .entry(run.stream_key)
-                        .or_default()
-                        .insert(run.op_index);
-                }
-            }
-        }
-    }
-
     if by_stream.is_empty() {
         return Ok(0);
     }
 
     let mut total_stripped = 0usize;
+    let page_res_owned = get_page_resources_dict(doc, page_id).cloned();
 
     // 1. Strip main page stream
     if let Some(indices) = by_stream.remove("page") {
         let raw_bytes = doc.get_page_content(page_id);
-        let res_owned = get_page_resources_dict(doc, page_id).cloned();
-        let (encoded, cnt) = strip_ops_from_stream_bytes(doc, &raw_bytes, res_owned.as_ref(), &indices)?;
+        let (encoded, cnt) = strip_ops_from_stream_bytes(doc, &raw_bytes, page_res_owned.as_ref(), None, &indices)?;
         if cnt > 0 {
             total_stripped += cnt;
             let new_stream = make_flate_stream(&encoded);
@@ -1605,8 +1598,6 @@ pub fn strip_text_ops_in_doc(
             }
         }
 
-        let page_res_owned = get_page_resources_dict(doc, page_id).cloned();
-
         for (skey, indices) in by_stream {
             let Some(xid) = parse_xobj_key(&skey) else {
                 continue;
@@ -1617,14 +1608,18 @@ pub fn strip_text_ops_in_doc(
             let raw_bytes = xstream
                 .decompressed_content()
                 .unwrap_or_else(|_| xstream.content.clone());
-            let xres_owned = dict_get_deref(doc, &xstream.dict, b"Resources")
-                .and_then(|o| match o {
-                    Object::Dictionary(d) => Some(d.clone()),
-                    _ => None,
-                })
-                .or_else(|| page_res_owned.clone());
+            let xres_owned = dict_get_deref(doc, &xstream.dict, b"Resources").and_then(|o| match o {
+                Object::Dictionary(d) => Some(d.clone()),
+                _ => None,
+            });
 
-            let (encoded, cnt) = strip_ops_from_stream_bytes(doc, &raw_bytes, xres_owned.as_ref(), &indices)?;
+            let (encoded, cnt) = strip_ops_from_stream_bytes(
+                doc,
+                &raw_bytes,
+                xres_owned.as_ref(),
+                page_res_owned.as_ref(),
+                &indices,
+            )?;
             if cnt == 0 {
                 continue;
             }
@@ -1649,17 +1644,78 @@ pub fn strip_text_ops_in_doc(
     Ok(total_stripped)
 }
 
+pub fn strip_text_ops_in_doc(
+    doc: &mut Document,
+    page_index: usize,
+    targets: &[TextRemovalTarget],
+) -> Result<usize, String> {
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let page_id = get_page_object_id(doc, page_index)?;
+
+    let mut page_xobj_ids = HashSet::new();
+    collect_xobj_refs_on_page(doc, page_id, &mut page_xobj_ids);
+
+    let mut by_stream: HashMap<String, HashSet<usize>> = HashMap::new();
+    let mut fallback_rects: Vec<NormRect> = Vec::new();
+    let mut secondary_rects: Vec<NormRect> = Vec::new();
+
+    for tgt in targets {
+        if !tgt.op_refs.is_empty() {
+            let mut has_stale_xobj = false;
+            for r in &tgt.op_refs {
+                if r.stream_key == "page" {
+                    by_stream
+                        .entry(r.stream_key.clone())
+                        .or_default()
+                        .insert(r.op_index);
+                } else if let Some(xid) = parse_xobj_key(&r.stream_key) {
+                    if page_xobj_ids.contains(&xid) {
+                        by_stream
+                            .entry(r.stream_key.clone())
+                            .or_default()
+                            .insert(r.op_index);
+                    } else {
+                        has_stale_xobj = true;
+                    }
+                }
+            }
+            if let Some(rect) = &tgt.fallback_rect {
+                if has_stale_xobj {
+                    fallback_rects.push(rect.clone());
+                } else {
+                    secondary_rects.push(rect.clone());
+                }
+            }
+        } else if let Some(rect) = &tgt.fallback_rect {
+            fallback_rects.push(rect.clone());
+        }
+    }
+
+    collect_fallback_stream_targets(doc, page_index, &fallback_rects, &mut by_stream);
+    let mut total_stripped = execute_strip_by_stream(doc, page_id, by_stream)?;
+
+    if total_stripped == 0 && !secondary_rects.is_empty() {
+        let mut retry_map = HashMap::new();
+        collect_fallback_stream_targets(doc, page_index, &secondary_rects, &mut retry_map);
+        total_stripped += execute_strip_by_stream(doc, page_id, retry_map)?;
+    }
+
+    Ok(total_stripped)
+}
+
 pub fn build_stripped_preview_page_pdf(
     pdf_bytes: &[u8],
     page_index: usize,
     targets: &[TextRemovalTarget],
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, usize), String> {
     let mut doc = Document::load_mem(pdf_bytes).map_err(|e| format!("Failed to load PDF: {e}"))?;
-    strip_text_ops_in_doc(&mut doc, page_index, targets)?;
+    let stripped_count = strip_text_ops_in_doc(&mut doc, page_index, targets)?;
     let mut out = Vec::new();
     doc.save_to(&mut out)
         .map_err(|e| format!("Failed to save preview PDF: {e}"))?;
-    Ok(out)
+    Ok((out, stripped_count))
 }
 
 #[cfg(test)]
@@ -1772,5 +1828,74 @@ mod tests {
         assert_eq!(after_runs[1].text, "Keep Me");
         assert!((after_runs[0].u - world_u_before).abs() < 1e-4);
         assert!((after_runs[1].v - keep_v_before).abs() < 1e-4);
+    }
+
+    #[test]
+    fn extracts_and_strips_type0_cid_without_tounicode() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let cid_font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "CIDFontType2",
+            "BaseFont" => "ABCDEF+SimHei",
+            "DW" => 1000,
+        });
+        let type0_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type0",
+            "BaseFont" => "ABCDEF+SimHei",
+            "Encoding" => "Identity-H",
+            "DescendantFonts" => vec![cid_font_id.into()],
+        });
+        let res_id = doc.add_object(dictionary! {
+            "Font" => dictionary! {
+                "C2_0" => type0_id,
+            },
+        });
+        let content_bytes = b"BT\n/C2_0 24 Tf\n80 680 Td\n<001200130014> Tj\nET\n";
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content_bytes.to_vec()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => res_id,
+            "Contents" => content_id,
+        });
+        let pages = dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        };
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let runs = extract_page_text_runs(&doc, 0).expect("extract CID without ToUnicode");
+        assert_eq!(runs.len(), 1, "Undecoded CID run must still be emitted");
+        assert_eq!(runs[0].orig_font_name, "SimHei");
+        assert!(runs[0].uw > 0.05);
+
+        let mut raw_pdf = Vec::new();
+        doc.save_to(&mut raw_pdf).unwrap();
+        let (stripped_pdf, cnt) = build_stripped_preview_page_pdf(
+            &raw_pdf,
+            0,
+            &[TextRemovalTarget {
+                op_refs: vec![TextOpRef {
+                    stream_key: runs[0].stream_key.clone(),
+                    op_index: runs[0].op_index,
+                }],
+                fallback_rect: None,
+            }],
+        )
+        .expect("strip CID run");
+        assert_eq!(cnt, 1);
+
+        let after_doc = Document::load_mem(&stripped_pdf).unwrap();
+        let after_runs = extract_page_text_runs(&after_doc, 0).unwrap();
+        assert!(after_runs.is_empty());
     }
 }

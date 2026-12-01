@@ -952,12 +952,28 @@ fn append_operations_to_page(doc: &mut Document, page_id: ObjectId, extra_ops: V
 }
 
 pub fn export_vector_pdf(pdf_bytes: &[u8], page_edits: &[VectorPageEdits]) -> Result<Vec<u8>, String> {
+    export_vector_pdf_with_options(pdf_bytes, page_edits, &HashSet::new())
+}
+
+pub fn export_vector_pdf_with_options(
+    pdf_bytes: &[u8],
+    page_edits: &[VectorPageEdits],
+    pre_stripped_pages: &HashSet<usize>,
+) -> Result<Vec<u8>, String> {
     let mut doc = Document::load_mem(pdf_bytes).map_err(|e| format!("Failed to load PDF for vector export: {e}"))?;
     let font_index = NativeFontIndex::global();
 
-    // Phase A: Strip original PDF text operators for modified or deleted spans
+    // Phase A: Strip original PDF text operators for modified or deleted spans (unless pre-stripped by PDFium)
     let mut stripped_item_keys: HashSet<(usize, usize)> = HashSet::new();
     for pe in page_edits {
+        if pre_stripped_pages.contains(&pe.page_index) {
+            for (idx, item) in pe.items.iter().enumerate() {
+                if (item.modified || item.is_deleted) && (!item.op_refs.is_empty() || item.orig_rect.is_some()) {
+                    stripped_item_keys.insert((pe.page_index, idx));
+                }
+            }
+            continue;
+        }
         let mut targets = Vec::new();
         let mut target_item_indices = Vec::new();
         for (idx, item) in pe.items.iter().enumerate() {

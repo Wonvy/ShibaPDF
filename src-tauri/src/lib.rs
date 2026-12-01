@@ -1,6 +1,7 @@
 mod pdf_content;
 mod pdf_fonts;
 mod pdf_vector_export;
+mod pdfium_engine;
 mod win_shell;
 
 use std::collections::{HashMap, HashSet};
@@ -191,6 +192,27 @@ fn release_pdf_doc_bytes(doc_id: String, state: State<'_, PdfEngineState>) {
     docs.remove(&doc_id);
 }
 
+#[derive(serde::Serialize)]
+struct PdfEngineInfo {
+    backend: String,
+    available: bool,
+}
+
+#[tauri::command]
+fn get_pdf_engine_info() -> PdfEngineInfo {
+    if pdfium_engine::is_pdfium_available() {
+        PdfEngineInfo {
+            backend: "pdfium".to_string(),
+            available: true,
+        }
+    } else {
+        PdfEngineInfo {
+            backend: "lopdf".to_string(),
+            available: true,
+        }
+    }
+}
+
 #[tauri::command]
 fn extract_native_page_text(
     doc_id: String,
@@ -203,8 +225,39 @@ fn extract_native_page_text(
             .cloned()
             .ok_or_else(|| format!("Document {doc_id} is not registered in native engine"))?
     };
+    if pdfium_engine::is_pdfium_available() {
+        if let Ok(runs) = pdfium_engine::extract_page_text_objects(&bytes, page_index) {
+            return Ok(runs);
+        }
+    }
     let doc = lopdf::Document::load_mem(&bytes).map_err(|e| format!("Failed to parse PDF: {e}"))?;
     pdf_content::extract_page_text_runs(&doc, page_index)
+}
+
+#[tauri::command]
+fn render_native_page_preview(
+    doc_id: String,
+    page_index: usize,
+    extra_rot: i32,
+    target_width_px: u32,
+    targets: Vec<pdf_content::TextRemovalTarget>,
+    state: State<'_, PdfEngineState>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = {
+        let docs = state.docs.lock().unwrap();
+        docs.get(&doc_id)
+            .cloned()
+            .ok_or_else(|| format!("Document {doc_id} is not registered in native engine"))?
+    };
+    let (png, w, h, stripped_count) =
+        pdfium_engine::render_page_preview_png(&bytes, page_index, extra_rot, target_width_px, &targets)?;
+    let count_u32 = stripped_count.min(u32::MAX as usize) as u32;
+    let mut framed = Vec::with_capacity(12 + png.len());
+    framed.extend_from_slice(&count_u32.to_le_bytes());
+    framed.extend_from_slice(&w.to_le_bytes());
+    framed.extend_from_slice(&h.to_le_bytes());
+    framed.extend_from_slice(&png);
+    Ok(tauri::ipc::Response::new(framed))
 }
 
 #[tauri::command]
@@ -220,8 +273,12 @@ fn strip_page_text_for_preview(
             .cloned()
             .ok_or_else(|| format!("Document {doc_id} is not registered in native engine"))?
     };
-    let out = pdf_content::build_stripped_preview_page_pdf(&bytes, page_index, &targets)?;
-    Ok(tauri::ipc::Response::new(out))
+    let (out, stripped_count) = pdf_content::build_stripped_preview_page_pdf(&bytes, page_index, &targets)?;
+    let count_u32 = stripped_count.min(u32::MAX as usize) as u32;
+    let mut framed = Vec::with_capacity(4 + out.len());
+    framed.extend_from_slice(&count_u32.to_le_bytes());
+    framed.extend_from_slice(&out);
+    Ok(tauri::ipc::Response::new(framed))
 }
 
 #[tauri::command]
@@ -236,6 +293,44 @@ fn export_vector_edited_pdf(
             .cloned()
             .ok_or_else(|| format!("Document {doc_id} is not registered in native engine"))?
     };
+
+    if pdfium_engine::is_pdfium_available() {
+        let mut page_targets = Vec::new();
+        for pe in &page_edits {
+            let mut targets = Vec::new();
+            for item in &pe.items {
+                if (item.modified || item.is_deleted) && (!item.op_refs.is_empty() || item.orig_rect.is_some()) {
+                    targets.push(pdf_content::TextRemovalTarget {
+                        op_refs: item.op_refs.clone(),
+                        fallback_rect: item.orig_rect.clone(),
+                    });
+                }
+            }
+            if !targets.is_empty() {
+                page_targets.push((pe.page_index, targets));
+            }
+        }
+
+        if let Ok((stripped_bytes, counts)) = pdfium_engine::strip_pages_and_save_pdfium(&bytes, &page_targets) {
+            let pre_stripped: HashSet<usize> = counts
+                .into_iter()
+                .filter(|(_, c)| *c > 0)
+                .map(|(p, _)| p)
+                .collect();
+            if let Ok(out) = pdf_vector_export::export_vector_pdf_with_options(
+                &stripped_bytes,
+                &page_edits,
+                &pre_stripped,
+            ) {
+                return Ok(tauri::ipc::Response::new(out));
+            }
+        }
+
+        // Fallback to pure PDFium export if lopdf cannot parse an exotic PDF
+        let out = pdfium_engine::export_with_pdfium_fallback(&bytes, &page_edits)?;
+        return Ok(tauri::ipc::Response::new(out));
+    }
+
     let out = pdf_vector_export::export_vector_pdf(&bytes, &page_edits)?;
     Ok(tauri::ipc::Response::new(out))
 }
@@ -276,7 +371,9 @@ pub fn run() {
             load_native_font_bytes,
             register_pdf_doc_bytes,
             release_pdf_doc_bytes,
+            get_pdf_engine_info,
             extract_native_page_text,
+            render_native_page_preview,
             strip_page_text_for_preview,
             export_vector_edited_pdf
         ])
@@ -285,9 +382,11 @@ pub fn run() {
             let paths = collect_pdf_paths(&cli_args, None);
             enqueue_opened_paths(app.handle(), paths, false);
 
+            let res_dir = app.path().resource_dir().ok();
+            pdfium_engine::set_resource_dir(res_dir.clone());
+
             #[cfg(target_os = "windows")]
             {
-                let res_dir = app.path().resource_dir().ok();
                 std::thread::spawn(move || {
                     win_shell::ensure_windows_shell_integration(res_dir.as_deref(), false);
                 });

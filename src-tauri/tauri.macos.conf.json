@@ -1,5 +1,8 @@
 {
   "bundle": {
+    "resources": {
+      "resources/libpdfium.dylib": "libpdfium.dylib"
+    },
     "fileAssociations": [
       {
         "ext": ["pdf"],
