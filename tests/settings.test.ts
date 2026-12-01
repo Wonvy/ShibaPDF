@@ -43,6 +43,7 @@ describe("Settings Store & Preferences", () => {
     expect(s.theme).toBe("light");
     expect(s.defaultPillar).toBe("pages");
     expect(s.readerDefaultLayout).toBe("single");
+    expect(s.readerDrawerWidth).toBe(212);
     expect(s.readerDefaultFit).toBe("fit-width");
     expect(s.readerRenderQuality).toBe("high");
     expect(s.readerTextLayerEnabled).toBe(true);
@@ -89,17 +90,25 @@ describe("Settings Store & Preferences", () => {
     s.setAutoCheckUpdate(false);
     s.setRailWidth(320);
     s.setRightWidth(420);
+    s.setReaderDrawerWidth(500);
+    expect(useUiStore.getState().readerDrawerWidth).toBe(440);
+    s.setReaderDrawerWidth(120);
+    expect(useUiStore.getState().readerDrawerWidth).toBe(160);
+    s.setReaderDrawerWidth(300);
 
     expect(localStorage.getItem("shibapdf_default_pillar")).toBe("read");
     expect(localStorage.getItem("shibapdf_reader_quality")).toBe("ultra");
     expect(localStorage.getItem("shibapdf_default_img_dpi")).toBe("600");
     expect(localStorage.getItem("shibapdf_reader_page_tone")).toBe("warm");
+    expect(localStorage.getItem("shibapdf_reader_drawer_w")).toBe("300");
 
     s.resetPanelWidths();
     expect(useUiStore.getState().railWidth).toBe(248);
     expect(useUiStore.getState().rightWidth).toBe(340);
+    expect(useUiStore.getState().readerDrawerWidth).toBe(212);
 
     s.setRailWidth(300);
+    s.setReaderDrawerWidth(320);
     s.resetAllSettings();
 
     const reset = useUiStore.getState();
@@ -107,6 +116,7 @@ describe("Settings Store & Preferences", () => {
     expect(reset.themePreference).toBe("system");
     expect(reset.defaultPillar).toBe("pages");
     expect(reset.readerDefaultLayout).toBe("single");
+    expect(reset.readerDrawerWidth).toBe(212);
     expect(reset.readerDefaultFit).toBe("fit-width");
     expect(reset.readerRenderQuality).toBe("high");
     expect(reset.readerTextLayerEnabled).toBe(true);

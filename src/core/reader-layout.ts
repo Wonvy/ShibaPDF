@@ -1,4 +1,4 @@
-export type ReaderLayoutMode = "single" | "dual";
+export type ReaderLayoutMode = "single" | "scroll" | "dual";
 export type ReaderFitMode = "fit-width" | "fit-page" | "custom";
 export type ReaderPageTone = "original" | "warm" | "night";
 export type ExternalLoadStage = "reading" | "parsing" | "rendering" | "done";
@@ -71,7 +71,7 @@ export function computeReaderPageScale(
 
 export function buildReaderSpreadIndices(pageCount: number, layout: ReaderLayoutMode): number[][] {
   if (pageCount <= 0) return [];
-  if (layout === "single") {
+  if (layout === "single" || layout === "scroll") {
     return Array.from({ length: pageCount }, (_, i) => [i]);
   }
   const rows: number[][] = [];
@@ -88,6 +88,19 @@ export function buildReaderSpreadIndices(pageCount: number, layout: ReaderLayout
   return rows;
 }
 
+export function getVisibleReaderRows(
+  pageCount: number,
+  activeIdx: number,
+  layout: ReaderLayoutMode
+): number[][] {
+  if (pageCount <= 0) return [];
+  if (layout === "single") {
+    const clamped = Math.max(0, Math.min(pageCount - 1, activeIdx));
+    return [[clamped]];
+  }
+  return buildReaderSpreadIndices(pageCount, layout);
+}
+
 export function getAdjacentReaderSlot(
   currentIdx: number,
   direction: -1 | 1,
@@ -96,7 +109,7 @@ export function getAdjacentReaderSlot(
 ): number {
   if (pageCount <= 0) return 0;
   const clamped = Math.max(0, Math.min(pageCount - 1, currentIdx));
-  if (layout === "single") {
+  if (layout === "single" || layout === "scroll") {
     return Math.max(0, Math.min(pageCount - 1, clamped + direction));
   }
   const rows = buildReaderSpreadIndices(pageCount, "dual");

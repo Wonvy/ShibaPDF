@@ -303,6 +303,7 @@ export function SettingsModal() {
                       {(
                         [
                           { id: "single", label: t("readSinglePage") },
+                          { id: "scroll", label: t("readScrollPage") },
                           { id: "dual", label: t("readDualPage") }
                         ] as const
                       ).map((opt) => (

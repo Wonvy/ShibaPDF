@@ -12,6 +12,7 @@ import {
   Hand,
   Info,
   LayoutGrid,
+  List,
   ListTree,
   Maximize,
   Maximize2,
@@ -38,6 +39,7 @@ import {
   computeReaderProgressPercent,
   findTextMatchesInPages,
   getAdjacentReaderSlot,
+  getVisibleReaderRows,
   type ReaderFitMode,
   type ReaderLayoutMode as ReaderLayout,
   type ReaderSearchMatch
@@ -193,7 +195,7 @@ function ReaderThumbItem({
       const src = await getSlotPreviewCanvas(slotIdx);
       if (cancelled || !src || !canvasRef.current) return;
       const dst = canvasRef.current;
-      const sc = Math.min(1, 200 / Math.max(1, src.width));
+      const sc = Math.min(1, 360 / Math.max(1, src.width));
       dst.width = Math.max(1, Math.round(src.width * sc));
       dst.height = Math.max(1, Math.round(src.height * sc));
       dst.getContext("2d")?.drawImage(src, 0, 0, dst.width, dst.height);
@@ -234,6 +236,7 @@ function ReaderPageSheet({
   totalRot,
   renderQuality,
   textLayerEnabled,
+  forceInView,
   searchQuery,
   activeMatchInPage,
   scrollRoot,
@@ -248,6 +251,7 @@ function ReaderPageSheet({
   totalRot: number;
   renderQuality: ReaderRenderQuality;
   textLayerEnabled: boolean;
+  forceInView?: boolean;
   searchQuery: string;
   activeMatchInPage: number | null;
   scrollRoot: HTMLDivElement | null;
@@ -257,7 +261,7 @@ function ReaderPageSheet({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [inView, setInView] = useState(
-    () => slotIdx < 3 || slotIdx === useWorkspaceStore.getState().activeSlotIdx
+    () => Boolean(forceInView) || slotIdx < 3 || slotIdx === useWorkspaceStore.getState().activeSlotIdx
   );
   const [renderedKey, setRenderedKey] = useState("");
   const [textLayerSeq, setTextLayerSeq] = useState(0);
@@ -268,6 +272,10 @@ function ReaderPageSheet({
   }, [slotIdx, onRegisterEl]);
 
   useEffect(() => {
+    if (forceInView) {
+      setInView(true);
+      return;
+    }
     const el = cardRef.current;
     if (!el || typeof IntersectionObserver === "undefined") {
       setInView(true);
@@ -285,7 +293,7 @@ function ReaderPageSheet({
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [scrollRoot]);
+  }, [scrollRoot, forceInView]);
 
   useEffect(() => {
     if (!inView) {
@@ -417,6 +425,7 @@ export function ReaderView() {
     readerFullscreen,
     readerPageTone,
     readerDefaultLayout,
+    readerDrawerWidth,
     readerDefaultFit,
     readerRenderQuality,
     readerTextLayerEnabled,
@@ -427,6 +436,7 @@ export function ReaderView() {
     setReaderFocus,
     setReaderFullscreen,
     setReaderPageTone,
+    setReaderDrawerWidth,
     setPillar,
     setPagesSub,
     openFlipbook,
@@ -469,11 +479,13 @@ export function ReaderView() {
   const [activeMatchIdx, setActiveMatchIdx] = useState<number>(0);
 
   const pageElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const drawerRef = useRef<HTMLElement | null>(null);
   const pageInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const jumpingRef = useRef(false);
   const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastJumpAtRef = useRef<number>(0);
+  const wheelTurnAtRef = useRef<number>(0);
   const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fsHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fsHoverToolbarRef = useRef<boolean>(false);
@@ -718,6 +730,10 @@ export function ReaderView() {
       const clamped = Math.max(0, Math.min(pages.length - 1, targetIdx));
       setActiveSlotIdx(clamped);
       setPreviewSlotIdx(clamped);
+      if (layout === "single") {
+        if (viewportEl) viewportEl.scrollTop = 0;
+        return;
+      }
       const el = pageElsRef.current.get(clamped);
       if (el && viewportEl) {
         const now = Date.now();
@@ -735,7 +751,7 @@ export function ReaderView() {
         );
       }
     },
-    [pages.length, setActiveSlotIdx, setPreviewSlotIdx, viewportEl]
+    [pages.length, layout, setActiveSlotIdx, setPreviewSlotIdx, viewportEl]
   );
 
   const turnPage = useCallback(
@@ -751,7 +767,7 @@ export function ReaderView() {
 
   // Sync active page indicator while user scrolls continuously
   const handleViewportScroll = useCallback(() => {
-    if (jumpingRef.current || !viewportEl) return;
+    if (layout === "single" || jumpingRef.current || !viewportEl) return;
     const vpRect = viewportEl.getBoundingClientRect();
     const probeY = vpRect.top + vpRect.height * 0.34;
     let bestIdx = safeActiveIdx;
@@ -821,9 +837,61 @@ export function ReaderView() {
   );
 
   const handleWheel = (ev: React.WheelEvent<HTMLDivElement>) => {
-    if (!ev.ctrlKey && !ev.metaKey) return;
+    if (ev.ctrlKey || ev.metaKey) {
+      ev.preventDefault();
+      stepZoom(ev.deltaY < 0 ? 0.1 : -0.1);
+      return;
+    }
+    if (layout !== "single" || !viewportEl) return;
+    const canScrollY = viewportEl.scrollHeight > viewportEl.clientHeight + 4;
+    const now = Date.now();
+    if (!canScrollY) {
+      ev.preventDefault();
+      if (now - wheelTurnAtRef.current < 240) return;
+      if (ev.deltaY > 12) {
+        wheelTurnAtRef.current = now;
+        turnPage(1);
+      } else if (ev.deltaY < -12) {
+        wheelTurnAtRef.current = now;
+        turnPage(-1);
+      }
+      return;
+    }
+    const atBottom = viewportEl.scrollTop + viewportEl.clientHeight >= viewportEl.scrollHeight - 2;
+    const atTop = viewportEl.scrollTop <= 2;
+    if (now - wheelTurnAtRef.current < 320) return;
+    if (atBottom && ev.deltaY > 18) {
+      ev.preventDefault();
+      wheelTurnAtRef.current = now;
+      turnPage(1);
+    } else if (atTop && ev.deltaY < -18) {
+      ev.preventDefault();
+      wheelTurnAtRef.current = now;
+      turnPage(-1);
+    }
+  };
+
+  const handleDrawerSplitterDown = (ev: React.PointerEvent<HTMLDivElement>) => {
     ev.preventDefault();
-    stepZoom(ev.deltaY < 0 ? 0.1 : -0.1);
+    const target = ev.currentTarget;
+    const drawerLeft = drawerRef.current?.getBoundingClientRect().left ?? 0;
+    target.classList.add("dragging");
+    document.body.classList.add("is-resizing-col");
+
+    const onMove = (mv: PointerEvent) => {
+      setReaderDrawerWidth(mv.clientX - drawerLeft);
+    };
+    const onEnd = (up: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      target.classList.remove("dragging");
+      document.body.classList.remove("is-resizing-col");
+      if (up.type === "pointerup") setReaderDrawerWidth(up.clientX - drawerLeft);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
   };
 
   // Drag-to-pan (Hand tool or middle mouse button)
@@ -1004,7 +1072,9 @@ export function ReaderView() {
         jumpToPage(pages.length - 1);
       } else if (ev.key === " ") {
         ev.preventDefault();
-        if (fitMode === "fit-page" || !viewportEl) {
+        const fitsVertically =
+          !viewportEl || viewportEl.scrollHeight <= viewportEl.clientHeight + 4;
+        if (fitMode === "fit-page" || (layout === "single" && fitsVertically) || !viewportEl) {
           turnPage(ev.shiftKey ? -1 : 1);
         } else {
           const stepY = Math.max(160, Math.round(viewportEl.clientHeight * 0.85));
@@ -1052,6 +1122,10 @@ export function ReaderView() {
           ev.preventDefault();
           setLayout("dual");
           showHud(t("readDualPage"));
+        } else if (lower === "3") {
+          ev.preventDefault();
+          setLayout("scroll");
+          showHud(t("readScrollPage"));
         } else if (lower === "t") {
           ev.preventDefault();
           setDrawerOpen((v) => !v);
@@ -1086,6 +1160,7 @@ export function ReaderView() {
     readerFullscreen,
     readerFocus,
     fitMode,
+    layout,
     viewportEl,
     pages.length,
     safeActiveIdx,
@@ -1109,11 +1184,11 @@ export function ReaderView() {
     });
   }, [activeMetric, safeActiveIdx, pages.length, progressPct, displayZoomPct, t, setRightStatus]);
 
-  // Group pages into rows for Single Scroll vs Two-Page Spread
+  // Group pages into visible rows (single page vs continuous scroll vs two-page spread)
   const spreadRows = useMemo(() => {
-    const indexRows = buildReaderSpreadIndices(pageMetrics.length, layout);
+    const indexRows = getVisibleReaderRows(pageMetrics.length, safeActiveIdx, layout);
     return indexRows.map((row) => row.map((idx) => ({ ...pageMetrics[idx], slotIdx: idx })));
-  }, [layout, pageMetrics]);
+  }, [layout, pageMetrics, safeActiveIdx]);
 
   const renderOutlineNodes = (nodes: OutlineItem[], depth = 0): React.ReactNode => {
     return nodes.map((item) => (
@@ -1247,6 +1322,15 @@ export function ReaderView() {
             >
               <FileText size={13} />
               <span>{t("readSinglePage")}</span>
+            </button>
+            <button
+              type="button"
+              className={`ghost-btn${layout === "scroll" ? " active" : ""}`}
+              title={`${t("readScrollPage")} (3)`}
+              onClick={() => setLayout("scroll")}
+            >
+              <List size={13} />
+              <span>{t("readScrollPage")}</span>
             </button>
             <button
               type="button"
@@ -1453,43 +1537,56 @@ export function ReaderView() {
 
       <div className="reader-body">
         {drawerOpen && (
-          <aside className="reader-drawer">
-            <div className="reader-drawer-tabs">
-              <button
-                type="button"
-                className={`reader-tab-btn${drawerTab === "thumbs" ? " active" : ""}`}
-                onClick={() => setDrawerTab("thumbs")}
-              >
-                {t("readThumbnails")}
-              </button>
-              <button
-                type="button"
-                className={`reader-tab-btn${drawerTab === "outline" ? " active" : ""}`}
-                onClick={() => setDrawerTab("outline")}
-              >
-                {t("readOutline")}
-              </button>
-            </div>
-            <div className="reader-drawer-scroll">
-              {drawerTab === "thumbs" ? (
-                <div className="reader-thumb-list">
-                  {pages.map((slot, idx) => (
-                    <ReaderThumbItem
-                      key={slot.uid}
-                      slotIdx={idx}
-                      slot={slot}
-                      active={idx === safeActiveIdx}
-                      onJump={jumpToPage}
-                    />
-                  ))}
-                </div>
-              ) : outlineItems.length > 0 ? (
-                <div className="reader-outline-list">{renderOutlineNodes(outlineItems)}</div>
-              ) : (
-                <div className="reader-outline-empty">{t("readNoOutline")}</div>
-              )}
-            </div>
-          </aside>
+          <>
+            <aside
+              ref={drawerRef}
+              className="reader-drawer"
+              style={{ width: readerDrawerWidth, flex: `0 0 ${readerDrawerWidth}px` }}
+            >
+              <div className="reader-drawer-tabs">
+                <button
+                  type="button"
+                  className={`reader-tab-btn${drawerTab === "thumbs" ? " active" : ""}`}
+                  onClick={() => setDrawerTab("thumbs")}
+                >
+                  {t("readThumbnails")}
+                </button>
+                <button
+                  type="button"
+                  className={`reader-tab-btn${drawerTab === "outline" ? " active" : ""}`}
+                  onClick={() => setDrawerTab("outline")}
+                >
+                  {t("readOutline")}
+                </button>
+              </div>
+              <div className="reader-drawer-scroll">
+                {drawerTab === "thumbs" ? (
+                  <div className="reader-thumb-list">
+                    {pages.map((slot, idx) => (
+                      <ReaderThumbItem
+                        key={slot.uid}
+                        slotIdx={idx}
+                        slot={slot}
+                        active={idx === safeActiveIdx}
+                        onJump={jumpToPage}
+                      />
+                    ))}
+                  </div>
+                ) : outlineItems.length > 0 ? (
+                  <div className="reader-outline-list">{renderOutlineNodes(outlineItems)}</div>
+                ) : (
+                  <div className="reader-outline-empty">{t("readNoOutline")}</div>
+                )}
+              </div>
+            </aside>
+            <div
+              id="readerDrawerSplitter"
+              className="col-splitter"
+              title={t("readDrawerResizeTip")}
+              onDoubleClick={() => setReaderDrawerWidth(212)}
+              onPointerDown={handleDrawerSplitterDown}
+            />
+          </>
         )}
 
         <div className="reader-stage-wrap">
@@ -1608,7 +1705,7 @@ export function ReaderView() {
             onWheel={handleWheel}
             onMouseDown={handleViewportMouseDown}
           >
-            <div className="reader-pages-stack">
+            <div className={`reader-pages-stack${layout === "single" ? " single-paged" : ""}`}>
               {spreadRows.map((row, rIdx) => (
                 <div key={row.map((m) => m.slot.uid).join("_") || rIdx} className="reader-spread-row">
                   {row.map((m) =>
@@ -1624,6 +1721,7 @@ export function ReaderView() {
                         totalRot={m.totalRot}
                         renderQuality={readerRenderQuality}
                         textLayerEnabled={readerTextLayerEnabled}
+                        forceInView={layout === "single"}
                         searchQuery={searchOpen ? searchQuery : ""}
                         activeMatchInPage={
                           searchOpen && activeMatch && activeMatch.slotIdx === m.slotIdx

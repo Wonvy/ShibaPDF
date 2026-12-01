@@ -6,7 +6,8 @@ import {
   computeReaderPageScale,
   computeReaderProgressPercent,
   findTextMatchesInPages,
-  getAdjacentReaderSlot
+  getAdjacentReaderSlot,
+  getVisibleReaderRows
 } from "../src/core/reader-layout";
 
 describe("Reader Mode Layout Helpers", () => {
@@ -70,6 +71,18 @@ describe("Reader Mode Layout Helpers", () => {
     // 2-page dual layout: [[0, 1]]
     expect(getAdjacentReaderSlot(0, 1, 2, "dual")).toBe(0);
     expect(getAdjacentReaderSlot(1, -1, 2, "dual")).toBe(0);
+
+    // Continuous scroll layout steps by 1
+    expect(getAdjacentReaderSlot(1, 1, 5, "scroll")).toBe(2);
+    expect(getAdjacentReaderSlot(1, -1, 5, "scroll")).toBe(0);
+  });
+
+  it("renders strictly one active page in single mode and all spreads in scroll/dual mode", () => {
+    expect(getVisibleReaderRows(0, 0, "single")).toEqual([]);
+    expect(getVisibleReaderRows(5, 2, "single")).toEqual([[2]]);
+    expect(getVisibleReaderRows(5, 99, "single")).toEqual([[4]]);
+    expect(getVisibleReaderRows(4, 1, "scroll")).toEqual([[0], [1], [2], [3]]);
+    expect(getVisibleReaderRows(5, 1, "dual")).toEqual([[0], [1, 2], [3, 4]]);
   });
 
   it("computes reading progress percentages and finds case-insensitive page text matches", () => {

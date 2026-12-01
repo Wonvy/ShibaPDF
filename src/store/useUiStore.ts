@@ -1,9 +1,9 @@
 // UI Store: Theme, Language, Navigation Pillars, Reader State, Splitters, Toasts, and Modals
 import { create } from "zustand";
 import { translate } from "@/core/engines";
-import type { ReaderPageTone } from "@/core/reader-layout";
+import type { ReaderLayoutMode, ReaderPageTone } from "@/core/reader-layout";
 
-export type { ReaderPageTone };
+export type { ReaderLayoutMode, ReaderPageTone };
 
 export type Lang = "zh" | "en";
 export type Theme = "dark" | "light" | "paper";
@@ -41,7 +41,8 @@ interface UiState {
   readerFocus: boolean;
   readerFullscreen: boolean;
   readerPageTone: ReaderPageTone;
-  readerDefaultLayout: "single" | "dual";
+  readerDefaultLayout: ReaderLayoutMode;
+  readerDrawerWidth: number;
   readerDefaultFit: "fit-width" | "fit-page" | "custom";
   readerRenderQuality: ReaderRenderQuality;
   readerTextLayerEnabled: boolean;
@@ -81,7 +82,8 @@ interface UiState {
   setReaderFocus: (focus: boolean) => void;
   setReaderFullscreen: (full: boolean) => void;
   setReaderPageTone: (tone: ReaderPageTone) => void;
-  setReaderDefaultLayout: (layout: "single" | "dual") => void;
+  setReaderDefaultLayout: (layout: ReaderLayoutMode) => void;
+  setReaderDrawerWidth: (w: number) => void;
   setReaderDefaultFit: (fit: "fit-width" | "fit-page" | "custom") => void;
   setReaderRenderQuality: (quality: ReaderRenderQuality) => void;
   setReaderTextLayerEnabled: (enabled: boolean) => void;
@@ -116,7 +118,7 @@ interface UiState {
 let toastSeq = 1;
 
 const STARTUP_PILLARS: readonly StartupPillar[] = ["pages", "read", "merge", "prepress", "convert"];
-const READER_LAYOUTS: readonly ("single" | "dual")[] = ["single", "dual"];
+const READER_LAYOUTS: readonly ReaderLayoutMode[] = ["single", "scroll", "dual"];
 const READER_FITS: readonly ("fit-width" | "fit-page" | "custom")[] = ["fit-width", "fit-page", "custom"];
 const READER_TONES: readonly ReaderPageTone[] = ["original", "warm", "night"];
 const RENDER_QUALITIES: readonly ReaderRenderQuality[] = ["standard", "high", "ultra"];
@@ -129,6 +131,7 @@ const RESETTABLE_SETTINGS_KEYS = [
   "shibapdf_theme",
   "shibapdf_rail_w",
   "shibapdf_right_w",
+  "shibapdf_reader_drawer_w",
   "shibapdf_org_prev",
   "shibapdf_nav_sub_layout",
   "shibapdf_default_pillar",
@@ -271,6 +274,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   readerFullscreen: false,
   readerPageTone: getSavedEnum("shibapdf_reader_page_tone", READER_TONES, "original"),
   readerDefaultLayout: getSavedEnum("shibapdf_reader_layout", READER_LAYOUTS, "single"),
+  readerDrawerWidth: getSavedNum("shibapdf_reader_drawer_w", 212, 160, 440),
   readerDefaultFit: getSavedEnum("shibapdf_reader_fit", READER_FITS, "fit-width"),
   readerRenderQuality: getSavedEnum("shibapdf_reader_quality", RENDER_QUALITIES, "high"),
   readerTextLayerEnabled: getSavedBool("shibapdf_reader_text_layer", true),
@@ -369,6 +373,12 @@ export const useUiStore = create<UiState>((set, get) => ({
   setReaderDefaultLayout: (readerDefaultLayout) => {
     safeStorageSet("shibapdf_reader_layout", readerDefaultLayout);
     set({ readerDefaultLayout });
+  },
+
+  setReaderDrawerWidth: (w) => {
+    const clamped = Math.max(160, Math.min(440, Math.round(w)));
+    safeStorageSet("shibapdf_reader_drawer_w", String(clamped));
+    set({ readerDrawerWidth: clamped });
   },
 
   setReaderDefaultFit: (readerDefaultFit) => {
@@ -481,7 +491,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   resetPanelWidths: () => {
     safeStorageSet("shibapdf_rail_w", "248");
     safeStorageSet("shibapdf_right_w", "340");
-    set({ railWidth: 248, rightWidth: 340 });
+    safeStorageSet("shibapdf_reader_drawer_w", "212");
+    set({ railWidth: 248, rightWidth: 340, readerDrawerWidth: 212 });
   },
 
   resetAllSettings: () => {
@@ -495,6 +506,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       theme: resolvedTheme,
       defaultPillar: "pages",
       readerDefaultLayout: "single",
+      readerDrawerWidth: 212,
       readerDefaultFit: "fit-width",
       readerRenderQuality: "high",
       readerTextLayerEnabled: true,
