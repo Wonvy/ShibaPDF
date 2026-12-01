@@ -1,5 +1,26 @@
 export type ReaderLayoutMode = "single" | "dual";
 export type ReaderFitMode = "fit-width" | "fit-page" | "custom";
+export type ExternalLoadStage = "reading" | "parsing" | "rendering" | "done";
+
+export function computeExternalLoadPercent(
+  stage: ExternalLoadStage,
+  current = 0,
+  total = 1
+): number {
+  const safeTotal = Math.max(1, total);
+  const ratio = Math.max(0, Math.min(1, current / safeTotal));
+  let raw = 0;
+  if (stage === "reading") {
+    raw = 8 + ratio * 20;
+  } else if (stage === "parsing") {
+    raw = 28 + ratio * 60;
+  } else if (stage === "rendering") {
+    raw = 95;
+  } else {
+    raw = 100;
+  }
+  return Math.max(0, Math.min(100, Math.round(raw)));
+}
 
 export interface ReaderPageScaleResult {
   cssScale: number;

@@ -1,8 +1,9 @@
 import React, { useEffect } from "react";
 import { BookOpen, Upload } from "lucide-react";
 import { useUiStore } from "@/store/useUiStore";
-import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { useWorkspaceStore, type ExternalLoadState } from "@/store/useWorkspaceStore";
 import { isTauriDesktop, listenOpenPdfFiles, openFilesWithPicker } from "@/platform/files";
+import { BrandLogo } from "@/components/BrandLogo";
 import { WorkbenchLayout } from "@/components/WorkbenchLayout";
 import { ToastContainer } from "@/components/ToastContainer";
 import { PdfInfoModal } from "@/components/PdfInfoModal";
@@ -66,6 +67,39 @@ function EmptyDropState() {
   );
 }
 
+function ExternalOpenLoadingOverlay({ progress }: { progress: ExternalLoadState }) {
+  const { lang } = useUiStore();
+  const displayName =
+    progress.fileCount > 1
+      ? `${progress.fileName} (+${progress.fileCount - 1})`
+      : progress.fileName;
+
+  return (
+    <div
+      className={`ext-loading-overlay${progress.fadingOut ? " fading-out" : ""}`}
+      role="status"
+      aria-live="polite"
+      aria-label={lang === "zh" ? "正在加载 PDF 文档" : "Loading PDF document"}
+    >
+      <div className="ext-loading-card">
+        <div className="ext-loading-logo">
+          <BrandLogo size={34} />
+        </div>
+        <div className="ext-loading-name" title={displayName}>
+          {displayName}
+        </div>
+        <div className="ext-loading-track">
+          <div className="ext-loading-fill" style={{ width: `${progress.percent}%` }} />
+        </div>
+        <div className="ext-loading-meta">
+          <span>{progress.stageText}</span>
+          <span>{progress.percent}%</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const {
     pillar,
@@ -76,8 +110,17 @@ export function App() {
     setShellModalOpen,
     openFlipbook
   } = useUiStore();
-  const { pages, docOrder, sourceDocs, restoreFromStorage, openPathsInReaderMode, undo, redo } =
-    useWorkspaceStore();
+  const {
+    pages,
+    docOrder,
+    sourceDocs,
+    bootRestored,
+    externalLoading,
+    restoreFromStorage,
+    openPathsInReaderMode,
+    undo,
+    redo
+  } = useWorkspaceStore();
 
   useEffect(() => {
     void restoreFromStorage();
@@ -165,11 +208,30 @@ export function App() {
     return <ConvertView />;
   };
 
+  if (!bootRestored && !externalLoading) {
+    return (
+      <>
+        <div className="boot-blank-stage" />
+        <ToastContainer />
+      </>
+    );
+  }
+
+  if (externalLoading && !externalLoading.readyToReveal) {
+    return (
+      <>
+        <ExternalOpenLoadingOverlay progress={externalLoading} />
+        <ToastContainer />
+      </>
+    );
+  }
+
   return (
     <>
       <WorkbenchLayout topStrip={hasPages && isOrganize ? <OrganizeTopStrip /> : undefined}>
         {renderContent()}
       </WorkbenchLayout>
+      {externalLoading && <ExternalOpenLoadingOverlay progress={externalLoading} />}
       <PdfInfoModal />
       <WindowsIntegrationModal />
       <Flipbook3DModal />

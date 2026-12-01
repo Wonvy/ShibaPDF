@@ -23,7 +23,7 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
     setMobileRailOpen,
     lang
   } = useUiStore();
-  const { loadPdfFiles, pages, busy, busyLabel } = useWorkspaceStore();
+  const { loadPdfFiles, pages, busy, busyLabel, externalLoading } = useWorkspaceStore();
   const addMergeFiles = useMergeStore((s) => s.addFiles);
 
   const [draggingFile, setDraggingFile] = useState(false);
@@ -158,7 +158,7 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
           </div>
         </footer>
 
-        {busy && (
+        {busy && !externalLoading && (
           <div
             style={{
               position: "fixed",

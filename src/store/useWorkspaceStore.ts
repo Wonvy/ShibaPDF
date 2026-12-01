@@ -1,6 +1,7 @@
 // Multi-PDF Workspace Store: Documents, Page Slots, Undo/Redo, LRU Preview Cache & Per-Doc IndexedDB Sync
 import { create } from "zustand";
 import { PDFLib, pdfjsLib } from "@/core/pdf-runtime";
+import { computeExternalLoadPercent } from "@/core/reader-layout";
 import { createLruCache, createUndoAssetStore, releaseCanvas } from "@/core/runtime-utils";
 import { ShibaConvert, ShibaImageEdit, ShibaPrepress } from "@/core/engines";
 import { readLocalPdfPaths, saveBlobToDisk, takePendingOpenFiles } from "@/platform/files";
@@ -43,10 +44,22 @@ export interface PageSlot {
   imgEdits: any[];
 }
 
+export interface ExternalLoadState {
+  fileName: string;
+  fileCount: number;
+  percent: number;
+  stageText: string;
+  readyToReveal: boolean;
+  targetSlotIdx: number;
+  fadingOut: boolean;
+}
+
 export interface LoadPdfOptions {
   enterReadMode?: boolean;
   replace?: boolean;
   silentToast?: boolean;
+  deferPreflight?: boolean;
+  onPageProgress?: (docIdx: number, totalDocs: number, pageCur: number, pageTotal: number, fileName: string) => void;
 }
 
 interface WorkspaceState {
@@ -62,9 +75,11 @@ interface WorkspaceState {
   busy: boolean;
   busyLabel: string;
   bootRestored: boolean;
+  externalLoading: ExternalLoadState | null;
 
   loadPdfFiles: (files: File[], options?: LoadPdfOptions) => Promise<void>;
   openPathsInReaderMode: (paths: string[], options?: { replace?: boolean }) => Promise<void>;
+  notifyReaderPageRendered: (slotIdx: number) => void;
   restoreFromStorage: () => Promise<void>;
   removeDoc: (docId: string) => void;
   clearAll: () => void;
@@ -98,6 +113,24 @@ const inFlightPreviewRenders = new Map<string, Promise<HTMLCanvasElement | null>
 const undoAssets = createUndoAssetStore();
 let uidSeq = 1;
 let metaSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let revealFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let revealFadeTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearRevealTimers() {
+  if (revealFallbackTimer) {
+    clearTimeout(revealFallbackTimer);
+    revealFallbackTimer = null;
+  }
+  if (revealFadeTimer) {
+    clearTimeout(revealFadeTimer);
+    revealFadeTimer = null;
+  }
+}
+
+function getPathBasename(filePath: string): string {
+  const parts = filePath.split(/[/\\]/);
+  return parts[parts.length - 1] || "document.pdf";
+}
 
 function destroyPdfJsDoc(entry: SourceDocEntry | undefined) {
   if (entry?.pdfJsDoc && typeof entry.pdfJsDoc.destroy === "function") {
@@ -110,12 +143,22 @@ function destroyPdfJsDoc(entry: SourceDocEntry | undefined) {
   }
 }
 
-async function parsePdfEntry(id: string, name: string, size: number, rawBytes: Uint8Array): Promise<SourceDocEntry> {
+async function parsePdfEntry(
+  id: string,
+  name: string,
+  size: number,
+  rawBytes: Uint8Array,
+  opts?: {
+    deferPreflight?: boolean;
+    onPageProgress?: (cur: number, total: number) => void;
+  }
+): Promise<SourceDocEntry> {
   // Pass a copy to PDF.js so it never detaches rawBytes's ArrayBuffer
   const pdfJsDoc = await pdfjsLib.getDocument({ data: rawBytes.slice() }).promise;
   const origPages: OrigPageInfo[] = [];
+  const totalPages = pdfJsDoc.numPages || 0;
 
-  for (let p = 1; p <= pdfJsDoc.numPages; p++) {
+  for (let p = 1; p <= totalPages; p++) {
     const pg = await pdfJsDoc.getPage(p);
     const vp = pg.getViewport({ scale: 1 });
     origPages.push({
@@ -125,15 +168,21 @@ async function parsePdfEntry(id: string, name: string, size: number, rawBytes: U
       hMm: vp.height * PT_TO_MM,
       rot: pg.rotate || 0
     });
+    opts?.onPageProgress?.(p, totalPages);
+    if (opts?.onPageProgress && (p % 8 === 0 || p === totalPages)) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
   }
 
   let preflight: any = null;
-  try {
-    if (ShibaPrepress?.runPrepressPreflight) {
-      preflight = await ShibaPrepress.runPrepressPreflight(rawBytes, pdfJsDoc, origPages);
+  if (!opts?.deferPreflight) {
+    try {
+      if (ShibaPrepress?.runPrepressPreflight) {
+        preflight = await ShibaPrepress.runPrepressPreflight(rawBytes, pdfJsDoc, origPages);
+      }
+    } catch {
+      preflight = null;
     }
-  } catch {
-    preflight = null;
   }
 
   return { id, name, size, rawBytes, pdfJsDoc, origPages, preflight };
@@ -198,6 +247,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     busy: false,
     busyLabel: "",
     bootRestored: false,
+    externalLoading: null,
 
     loadPdfFiles: async (files, options) => {
       const pdfs = files.filter((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf");
@@ -205,6 +255,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
       const replace = Boolean(options?.replace);
       const silentToast = Boolean(options?.silentToast);
+      const deferPreflight = Boolean(options?.deferPreflight);
       const ui = useUiStore.getState();
       set({ busy: true, busyLabel: ui.lang === "zh" ? "正在解析 PDF..." : "Loading PDF..." });
 
@@ -231,13 +282,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         }
 
         const firstAddedSlotIdx = nextPages.length;
+        const addedDocIds: string[] = [];
 
-        for (const file of pdfs) {
+        for (let docIdx = 0; docIdx < pdfs.length; docIdx++) {
+          const file = pdfs[docIdx];
           const rawBytes = new Uint8Array(await file.arrayBuffer());
           const docId = `doc_${Date.now()}_${uidSeq++}`;
-          const entry = await parsePdfEntry(docId, file.name, file.size, rawBytes);
+          const entry = await parsePdfEntry(docId, file.name, file.size, rawBytes, {
+            deferPreflight,
+            onPageProgress: options?.onPageProgress
+              ? (cur, total) => options.onPageProgress!(docIdx, pdfs.length, cur, total, file.name)
+              : undefined
+          });
           nextDocs.set(docId, entry);
           nextOrder.push(docId);
+          addedDocIds.push(docId);
 
           for (let i = 0; i < entry.origPages.length; i++) {
             nextPages.push({
@@ -275,6 +334,32 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
           ui.setReaderFocus(true);
         }
 
+        if (deferPreflight && addedDocIds.length && ShibaPrepress?.runPrepressPreflight) {
+          setTimeout(() => {
+            void (async () => {
+              for (const docId of addedDocIds) {
+                const curEntry = get().sourceDocs.get(docId);
+                if (!curEntry || curEntry.preflight) continue;
+                try {
+                  const pf = await ShibaPrepress.runPrepressPreflight(
+                    curEntry.rawBytes,
+                    curEntry.pdfJsDoc,
+                    curEntry.origPages
+                  );
+                  const latest = get().sourceDocs.get(docId);
+                  if (latest && pf) {
+                    const updated = new Map(get().sourceDocs);
+                    updated.set(docId, { ...latest, preflight: pf });
+                    set({ sourceDocs: updated });
+                  }
+                } catch {
+                  // ignore background preflight errors
+                }
+              }
+            })();
+          }, 260);
+        }
+
         if (!silentToast) {
           ui.pushToast(
             ui.lang === "zh"
@@ -292,13 +377,117 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
     openPathsInReaderMode: async (paths, options) => {
       if (!paths.length) return;
-      const files = await readLocalPdfPaths(paths);
-      if (!files.length) return;
-      await get().loadPdfFiles(files, {
-        replace: options?.replace ?? false,
-        enterReadMode: true,
-        silentToast: true
+      clearRevealTimers();
+      const ui = useUiStore.getState();
+      const firstFileName = getPathBasename(paths[0]);
+
+      set({
+        externalLoading: {
+          fileName: firstFileName,
+          fileCount: paths.length,
+          percent: computeExternalLoadPercent("reading", 0, paths.length),
+          stageText: ui.t("extLoadReading"),
+          readyToReveal: false,
+          targetSlotIdx: 0,
+          fadingOut: false
+        }
       });
+
+      try {
+        const files: File[] = [];
+        for (let i = 0; i < paths.length; i++) {
+          const chunk = await readLocalPdfPaths([paths[i]]);
+          files.push(...chunk);
+          set((s) =>
+            s.externalLoading
+              ? {
+                  externalLoading: {
+                    ...s.externalLoading,
+                    percent: computeExternalLoadPercent("reading", i + 1, paths.length),
+                    stageText: ui.t("extLoadReading")
+                  }
+                }
+              : s
+          );
+        }
+
+        if (!files.length) {
+          set({ externalLoading: null, bootRestored: true });
+          return;
+        }
+
+        const startSlotIdx = options?.replace ? 0 : get().pages.length;
+
+        await get().loadPdfFiles(files, {
+          replace: options?.replace ?? false,
+          enterReadMode: true,
+          silentToast: true,
+          deferPreflight: true,
+          onPageProgress: (docIdx, totalDocs, pageCur, pageTotal, fileName) => {
+            const overallRatio = (docIdx + pageCur / Math.max(1, pageTotal)) / Math.max(1, totalDocs);
+            set((s) =>
+              s.externalLoading
+                ? {
+                    externalLoading: {
+                      ...s.externalLoading,
+                      fileName,
+                      percent: computeExternalLoadPercent("parsing", overallRatio, 1),
+                      stageText: ui.t("extLoadParsing", { c: pageCur, t: pageTotal })
+                    }
+                  }
+                : s
+            );
+          }
+        });
+
+        const totalLoadedPages = get().pages.length;
+        if (!totalLoadedPages) {
+          set({ externalLoading: null, bootRestored: true });
+          return;
+        }
+
+        const targetSlotIdx = Math.max(0, Math.min(totalLoadedPages - 1, startSlotIdx));
+        set((s) =>
+          s.externalLoading
+            ? {
+                externalLoading: {
+                  ...s.externalLoading,
+                  percent: computeExternalLoadPercent("rendering", 1, 1),
+                  stageText: ui.t("extLoadRendering"),
+                  readyToReveal: true,
+                  targetSlotIdx
+                }
+              }
+            : s
+        );
+
+        revealFallbackTimer = setTimeout(() => {
+          get().notifyReaderPageRendered(targetSlotIdx);
+        }, 1200);
+      } catch {
+        clearRevealTimers();
+        set({ externalLoading: null, bootRestored: true });
+      }
+    },
+
+    notifyReaderPageRendered: (slotIdx) => {
+      const cur = get().externalLoading;
+      if (!cur || !cur.readyToReveal || cur.fadingOut) return;
+      if (slotIdx !== cur.targetSlotIdx) return;
+
+      clearRevealTimers();
+      set({
+        externalLoading: {
+          ...cur,
+          percent: computeExternalLoadPercent("done", 1, 1),
+          stageText: useUiStore.getState().t("extLoadReady"),
+          fadingOut: true
+        }
+      });
+      revealFadeTimer = setTimeout(() => {
+        revealFadeTimer = null;
+        set({ externalLoading: null });
+      }, 220);
     },
 
     restoreFromStorage: async () => {
@@ -306,7 +495,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       try {
         const pendingPaths = await takePendingOpenFiles();
         if (pendingPaths.length) {
-          set({ bootRestored: true });
           await get().openPathsInReaderMode(pendingPaths, { replace: true });
           return;
         }

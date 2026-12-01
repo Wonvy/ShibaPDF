@@ -134,7 +134,9 @@ function ReaderPageSheet({
   const cardRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
-  const [inView, setInView] = useState(slotIdx < 3);
+  const [inView, setInView] = useState(
+    () => slotIdx < 3 || slotIdx === useWorkspaceStore.getState().activeSlotIdx
+  );
   const [renderedKey, setRenderedKey] = useState("");
 
   useEffect(() => {
@@ -204,6 +206,7 @@ function ReaderPageSheet({
         await renderTask.promise;
         if (cancelled) return;
         setRenderedKey(targetKey);
+        useWorkspaceStore.getState().notifyReaderPageRendered(slotIdx);
 
         // Render selectable text layer aligned with CSS dimensions
         const tlEl = textLayerRef.current;

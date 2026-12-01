@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildReaderSpreadIndices, clampReaderZoom, computeReaderPageScale } from "../src/core/reader-layout";
+import {
+  buildReaderSpreadIndices,
+  clampReaderZoom,
+  computeExternalLoadPercent,
+  computeReaderPageScale
+} from "../src/core/reader-layout";
 
 describe("Reader Mode Layout Helpers", () => {
   it("clamps zoom safely within [0.35, 3.5]", () => {
@@ -28,5 +33,20 @@ describe("Reader Mode Layout Helpers", () => {
     expect(buildReaderSpreadIndices(2, "dual")).toEqual([[0, 1]]);
     expect(buildReaderSpreadIndices(5, "dual")).toEqual([[0], [1, 2], [3, 4]]);
     expect(buildReaderSpreadIndices(6, "dual")).toEqual([[0], [1, 2], [3, 4], [5]]);
+  });
+
+  it("computes monotonic external open progress percentages within [0, 100]", () => {
+    const r0 = computeExternalLoadPercent("reading", 0, 2);
+    const r1 = computeExternalLoadPercent("reading", 1, 2);
+    const r2 = computeExternalLoadPercent("reading", 2, 2);
+    const p1 = computeExternalLoadPercent("parsing", 1, 10);
+    const p5 = computeExternalLoadPercent("parsing", 5, 10);
+    const p10 = computeExternalLoadPercent("parsing", 10, 10);
+    const ren = computeExternalLoadPercent("rendering", 1, 1);
+    const done = computeExternalLoadPercent("done", 1, 1);
+
+    expect([r0, r1, r2, p1, p5, p10, ren, done]).toEqual([8, 18, 28, 34, 58, 88, 95, 100]);
+    expect(computeExternalLoadPercent("reading", -5, 0)).toBe(8);
+    expect(computeExternalLoadPercent("parsing", 99, 10)).toBe(88);
   });
 });
