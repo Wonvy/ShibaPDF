@@ -1,6 +1,9 @@
+mod pdf_content;
+mod pdf_fonts;
+mod pdf_vector_export;
 mod win_shell;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 #[cfg(desktop)]
@@ -11,6 +14,11 @@ use tauri::{Manager, State};
 struct OpenedFilesState {
     pending: Mutex<Vec<String>>,
     allowed: Mutex<HashSet<String>>,
+}
+
+#[derive(Default)]
+struct PdfEngineState {
+    docs: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 fn normalize_path(path: &Path) -> String {
@@ -126,9 +134,117 @@ fn open_windows_default_apps() -> Result<(), String> {
     win_shell::open_windows_default_apps()
 }
 
+#[tauri::command]
+fn list_native_fonts() -> Vec<pdf_fonts::NativeFontEntry> {
+    pdf_fonts::NativeFontIndex::global().list_families_deduped()
+}
+
+#[tauri::command]
+fn match_native_font(
+    pdf_font_name: String,
+    weight: u16,
+    italic: bool,
+    sample_text: String,
+) -> Option<pdf_fonts::NativeFontMatch> {
+    pdf_fonts::NativeFontIndex::global().match_pdf_font(&pdf_font_name, weight, italic, &sample_text)
+}
+
+#[tauri::command]
+fn load_native_font_bytes(face_id: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = pdf_fonts::NativeFontIndex::global().load_face_standalone_sfnt(&face_id)?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn register_pdf_doc_bytes(
+    request: tauri::ipc::Request<'_>,
+    state: State<'_, PdfEngineState>,
+) -> Result<(), String> {
+    let doc_id = request
+        .headers()
+        .get("x-doc-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing x-doc-id header".to_string())?;
+
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.clone(),
+        tauri::ipc::InvokeBody::Json(val) => {
+            let arr = val
+                .as_array()
+                .ok_or_else(|| "Expected raw binary or byte array body".to_string())?;
+            arr.iter()
+                .filter_map(|v| v.as_u64().map(|n| n as u8))
+                .collect::<Vec<u8>>()
+        }
+    };
+
+    let mut docs = state.docs.lock().unwrap();
+    docs.insert(doc_id, bytes);
+    Ok(())
+}
+
+#[tauri::command]
+fn release_pdf_doc_bytes(doc_id: String, state: State<'_, PdfEngineState>) {
+    let mut docs = state.docs.lock().unwrap();
+    docs.remove(&doc_id);
+}
+
+#[tauri::command]
+fn extract_native_page_text(
+    doc_id: String,
+    page_index: usize,
+    state: State<'_, PdfEngineState>,
+) -> Result<Vec<pdf_content::NativeTextRun>, String> {
+    let bytes = {
+        let docs = state.docs.lock().unwrap();
+        docs.get(&doc_id)
+            .cloned()
+            .ok_or_else(|| format!("Document {doc_id} is not registered in native engine"))?
+    };
+    let doc = lopdf::Document::load_mem(&bytes).map_err(|e| format!("Failed to parse PDF: {e}"))?;
+    pdf_content::extract_page_text_runs(&doc, page_index)
+}
+
+#[tauri::command]
+fn strip_page_text_for_preview(
+    doc_id: String,
+    page_index: usize,
+    targets: Vec<pdf_content::TextRemovalTarget>,
+    state: State<'_, PdfEngineState>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = {
+        let docs = state.docs.lock().unwrap();
+        docs.get(&doc_id)
+            .cloned()
+            .ok_or_else(|| format!("Document {doc_id} is not registered in native engine"))?
+    };
+    let out = pdf_content::build_stripped_preview_page_pdf(&bytes, page_index, &targets)?;
+    Ok(tauri::ipc::Response::new(out))
+}
+
+#[tauri::command]
+fn export_vector_edited_pdf(
+    doc_id: String,
+    page_edits: Vec<pdf_vector_export::VectorPageEdits>,
+    state: State<'_, PdfEngineState>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = {
+        let docs = state.docs.lock().unwrap();
+        docs.get(&doc_id)
+            .cloned()
+            .ok_or_else(|| format!("Document {doc_id} is not registered in native engine"))?
+    };
+    let out = pdf_vector_export::export_vector_pdf(&bytes, &page_edits)?;
+    Ok(tauri::ipc::Response::new(out))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().manage(OpenedFilesState::default());
+    let builder = tauri::Builder::default()
+        .manage(OpenedFilesState::default())
+        .manage(PdfEngineState::default());
 
     #[cfg(desktop)]
     let builder = builder
@@ -154,7 +270,15 @@ pub fn run() {
             read_local_pdf,
             get_windows_shell_status,
             repair_windows_shell_integration,
-            open_windows_default_apps
+            open_windows_default_apps,
+            list_native_fonts,
+            match_native_font,
+            load_native_font_bytes,
+            register_pdf_doc_bytes,
+            release_pdf_doc_bytes,
+            extract_native_page_text,
+            strip_page_text_for_preview,
+            export_vector_edited_pdf
         ])
         .setup(|app| {
             let cli_args: Vec<String> = std::env::args().skip(1).collect();

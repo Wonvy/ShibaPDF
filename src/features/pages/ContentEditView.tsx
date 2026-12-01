@@ -40,7 +40,23 @@ import {
 } from "lucide-react";
 import { PDFLib, pdfjsLib } from "@/core/pdf-runtime";
 import { ShibaEditProps, ShibaImageEdit, ShibaPrepress } from "@/core/engines";
-import { openFilesWithPicker, saveBlobToDisk } from "@/platform/files";
+import {
+  ensureNativeFontFaceLoaded,
+  exportVectorEditedPdf,
+  extractNativePageText,
+  listNativeFonts,
+  matchNativeFont,
+  NativeFontEntry,
+  PdfColor,
+  registerPdfDocInEngine,
+  releasePdfDocFromEngine,
+  stripPageTextForPreview,
+  TextOpRef,
+  VectorPageEdits,
+  VectorTextItem
+} from "@/core/native-pdf-edit";
+import { buildEditableTextBlocks, EditableTextBlock } from "@/core/text-layout";
+import { isTauriDesktop, openFilesWithPicker, saveBlobToDisk } from "@/platform/files";
 import { useUiStore } from "@/store/useUiStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 
@@ -52,13 +68,18 @@ interface TextEditItem {
   origSpanId?: string;
   u: number;
   v: number;
+  baselineV?: number | null;
   text: string;
   fontPt: number;
   fontFamily?: string;
+  origFontName?: string;
   fontKey?: string;
   fontWeight?: number;
+  nativeFaceId?: string;
+  nativeCssFamily?: string;
   ascent?: number;
   color: string;
+  fillColor?: PdfColor;
   bold: boolean;
   italic: boolean;
   underline?: boolean;
@@ -71,6 +92,11 @@ interface TextEditItem {
   maskBg: boolean;
   bgColor: string;
   origRect?: { u: number; v: number; uw: number; vh: number };
+  opRefs?: TextOpRef[];
+  modified?: boolean;
+  isDeleted?: boolean;
+  isStrippedNative?: boolean;
+  isMultiLine?: boolean;
 }
 
 interface ImageEditItem {
@@ -110,6 +136,157 @@ const DEFAULT_FONTS = [
 
 const QUICK_SIZES = [9, 10.5, 12, 14, 18, 24, 36];
 const QUICK_SWATCHES = ["#000000", "#181817", "#dc2626", "#2563eb", "#15803d", "#d97706", "#ffffff"];
+
+const cssBaselinePxCache = new Map<string, number>();
+let baselineProbeWrap: HTMLDivElement | null = null;
+let baselineProbeTextNode: Text | null = null;
+let baselineProbeStrut: HTMLSpanElement | null = null;
+
+function measureCssBaselinePx(
+  fontStack: string,
+  bold: boolean,
+  italic: boolean,
+  lineHeight: number,
+  sampleText: string,
+  fontPx: number
+): number {
+  const px = Math.max(4, fontPx || 16);
+  const lh = typeof lineHeight === "number" && lineHeight >= 0.8 ? lineHeight : 1.08;
+  if (typeof document === "undefined" || !document.body) return px * 0.86;
+
+  const firstLine = String(sampleText || "").split("\n")[0] || "";
+  const hasNonAscii = /[^\x00-\x7F]/.test(firstLine);
+  const isEmb = fontStack.includes("ShibaPdfEmb_") || fontStack.includes("ShibaNative_");
+  const sampleKey = isEmb ? firstLine.slice(0, 6) : hasNonAscii ? "cjk" : "asc";
+  const cacheKey = `${fontStack}|${bold ? 700 : 400}|${italic ? 1 : 0}|${lh.toFixed(3)}|${px.toFixed(2)}|${sampleKey}`;
+  const cached = cssBaselinePxCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  if (!baselineProbeWrap) {
+    baselineProbeWrap = document.createElement("div");
+    baselineProbeWrap.style.cssText =
+      "position:fixed;left:-9999px;top:-9999px;visibility:hidden;pointer-events:none;padding:0;margin:0;border:none;white-space:pre;";
+    baselineProbeTextNode = document.createTextNode("Hg");
+    baselineProbeStrut = document.createElement("span");
+    baselineProbeStrut.style.cssText =
+      "display:inline-block;width:0;height:0;margin:0;padding:0;border:0;overflow:hidden;vertical-align:baseline;";
+    baselineProbeWrap.appendChild(baselineProbeTextNode);
+    baselineProbeWrap.appendChild(baselineProbeStrut);
+    document.body.appendChild(baselineProbeWrap);
+  }
+
+  if (baselineProbeTextNode) {
+    baselineProbeTextNode.nodeValue = isEmb ? firstLine.slice(0, 12) || "Hg" : hasNonAscii ? "Hg中" : "Hg";
+  }
+  baselineProbeWrap.style.fontFamily = fontStack;
+  baselineProbeWrap.style.fontSize = `${px}px`;
+  baselineProbeWrap.style.fontWeight = bold ? "700" : "400";
+  baselineProbeWrap.style.fontStyle = italic ? "italic" : "normal";
+  baselineProbeWrap.style.lineHeight = String(lh);
+
+  const wrapRect = baselineProbeWrap.getBoundingClientRect();
+  const strutRect = baselineProbeStrut!.getBoundingClientRect();
+  const offsetPx = strutRect.top - wrapRect.top;
+  const safeOffset = offsetPx > px * 0.35 && offsetPx < px * 1.55 ? offsetPx : px * 0.86;
+  if (cssBaselinePxCache.size > 600) cssBaselinePxCache.clear();
+  cssBaselinePxCache.set(cacheKey, safeOffset);
+  return safeOffset;
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  return (
+    "#" +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((n) => n.toString(16).padStart(2, "0"))
+      .join("")
+  );
+}
+
+function sampleColorsAroundRect(
+  canvas: HTMLCanvasElement | null,
+  rect: { u: number; v: number; uw: number; vh: number }
+): { fg: string; bg: string } {
+  if (!canvas || canvas.width <= 4 || canvas.height <= 4) {
+    return { fg: "#181817", bg: "#ffffff" };
+  }
+  try {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return { fg: "#181817", bg: "#ffffff" };
+    const x = Math.max(0, Math.floor(rect.u * canvas.width));
+    const y = Math.max(0, Math.floor(rect.v * canvas.height));
+    const w = Math.max(2, Math.min(canvas.width - x, Math.ceil(rect.uw * canvas.width)));
+    const h = Math.max(2, Math.min(canvas.height - y, Math.ceil(rect.vh * canvas.height)));
+
+    const bgPts: Array<[number, number, number]> = [];
+    const samplePt = (px: number, py: number) => {
+      const sx = Math.max(0, Math.min(canvas.width - 1, px));
+      const sy = Math.max(0, Math.min(canvas.height - 1, py));
+      const d = ctx.getImageData(sx, sy, 1, 1).data;
+      bgPts.push([d[0], d[1], d[2]]);
+    };
+    samplePt(x - 2, y - 2);
+    samplePt(x + w + 2, y - 2);
+    samplePt(x - 2, y + h + 2);
+    samplePt(x + w + 2, y + h + 2);
+    samplePt(x + w / 2, y - 2);
+    samplePt(x + w / 2, y + h + 2);
+
+    let br = 0;
+    let bg = 0;
+    let bb = 0;
+    for (const [r, g, b] of bgPts) {
+      br += r;
+      bg += g;
+      bb += b;
+    }
+    br /= bgPts.length;
+    bg /= bgPts.length;
+    bb /= bgPts.length;
+    const bgHex = rgbToHex(br, bg, bb);
+
+    const block = ctx.getImageData(x, y, w, h).data;
+    let maxDist = -1;
+    for (let i = 0; i < block.length; i += 4) {
+      const dist = Math.abs(block[i] - br) + Math.abs(block[i + 1] - bg) + Math.abs(block[i + 2] - bb);
+      if (dist > maxDist) maxDist = dist;
+    }
+    if (maxDist <= 45) return { fg: "#231f20", bg: bgHex };
+
+    const thresh = maxDist * 0.58;
+    const inkSamples: Array<{ dist: number; r: number; g: number; b: number }> = [];
+    for (let i = 0; i < block.length; i += 4) {
+      const r = block[i];
+      const g = block[i + 1];
+      const b = block[i + 2];
+      const dist = Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb);
+      if (dist >= thresh) inkSamples.push({ dist, r, g, b });
+    }
+    inkSamples.sort((a, b) => a.dist - b.dist);
+    const pick = inkSamples[Math.min(inkSamples.length - 1, Math.floor(inkSamples.length * 0.75))];
+    return { fg: pick ? rgbToHex(pick.r, pick.g, pick.b) : "#181817", bg: bgHex };
+  } catch {
+    return { fg: "#181817", bg: "#ffffff" };
+  }
+}
+
+function resolveEditFontStack(ed: Partial<TextEditItem>): string {
+  const parts: string[] = [];
+  if (ed.nativeCssFamily) {
+    parts.push(`"${ed.nativeCssFamily}"`);
+  }
+  if (ed.fontKey && ShibaPrepress?.getCssFontStack) {
+    const pre = ShibaPrepress.getCssFontStack(ed.fontKey);
+    if (pre) parts.push(pre);
+  }
+  if (ed.fontFamily) {
+    parts.push(ed.fontFamily);
+  }
+  if (!parts.length) {
+    parts.push(DEFAULT_FONTS[0]);
+  }
+  return parts.join(", ");
+}
 
 async function extractOriginalImageBoxes(pdfJsDoc: any, pageOneBased: number): Promise<OrigImageBox[]> {
   try {
@@ -198,8 +375,13 @@ export function ContentEditView() {
   const [propsOpen, setPropsOpen] = useState(true);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
-  const [textSpans, setTextSpans] = useState<any[]>([]);
+  const [textSpans, setTextSpans] = useState<EditableTextBlock[]>([]);
+  const [layoutMode, setLayoutMode] = useState<"paragraph" | "line">("paragraph");
   const [origImages, setOrigImages] = useState<OrigImageBox[]>([]);
+  const [nativeFonts, setNativeFonts] = useState<NativeFontEntry[]>([]);
+  const [matchedFontsByOrig, setMatchedFontsByOrig] = useState<
+    Record<string, { faceId: string; cssFamily: string; family: string; matchKind: string }>
+  >({});
   const [sysFonts, setSysFonts] = useState<string[]>([]);
   const [placingNewText, setPlacingNewText] = useState(false);
   const [marqueeBox, setMarqueeBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
@@ -210,6 +392,7 @@ export function ContentEditView() {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const inlineEditorRef = useRef<HTMLDivElement | null>(null);
   const suppressNextStageClickRef = useRef(false);
+  const strippedBgCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const dragRef = useRef<{
     kind: "text" | "img" | "resize-img" | "resize-text";
     id: string;
@@ -224,9 +407,10 @@ export function ContentEditView() {
   const safeIdx = Math.min(activeSlotIdx, Math.max(0, pages.length - 1));
   const slot = pages[safeIdx];
   const edits: TextEditItem[] = (slot?.edits as TextEditItem[]) || [];
+  const visibleEdits = edits.filter((e) => !e.isDeleted);
   const imgEdits: ImageEditItem[] = (slot?.imgEdits as ImageEditItem[]) || [];
   const primarySelectedId = selectedIds[selectedIds.length - 1] || null;
-  const selectedText = edits.find((e) => e.id === primarySelectedId) || null;
+  const selectedText = visibleEdits.find((e) => e.id === primarySelectedId) || null;
   const selectedImg = imgEdits.find((e) => e.id === primarySelectedId) || null;
 
   const { pageWPt, pageHPt } = (() => {
@@ -240,6 +424,8 @@ export function ContentEditView() {
     };
   })();
   const stageCssW = Math.round(Math.min(720, Math.max(360, stageViewportW - 64)) * zoom);
+  const stageCssH = Math.max(1, Math.round((stageCssW / Math.max(1, pageWPt)) * pageHPt));
+  const isDesktopEngine = isTauriDesktop();
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -254,6 +440,45 @@ export function ContentEditView() {
     return () => ro.disconnect();
   }, []);
 
+  // Load OS fonts automatically on Desktop (zero prompt), or auto-init granted Web Local Fonts
+  useEffect(() => {
+    let cancelled = false;
+    if (isDesktopEngine) {
+      void listNativeFonts().then((list) => {
+        if (!cancelled && list.length) {
+          setNativeFonts(list);
+        }
+      });
+    } else if (typeof (window as any).queryLocalFonts === "function" && navigator.permissions?.query) {
+      void navigator.permissions
+        .query({ name: "local-fonts" as PermissionName })
+        .then(async (status) => {
+          if (status.state === "granted" && !cancelled) {
+            const list = await (window as any).queryLocalFonts();
+            if (ShibaPrepress?.indexSystemFontData) {
+              ShibaPrepress.indexSystemFontData(list);
+            }
+            const families = Array.from(new Set<string>(list.map((f: any) => String(f.family || "")).filter(Boolean))).sort();
+            if (!cancelled) setSysFonts(families);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktopEngine]);
+
+  // Ensure any existing edits referencing a nativeFaceId have their FontFace loaded
+  useEffect(() => {
+    if (!isDesktopEngine) return;
+    const faceIds = Array.from(
+      new Set(visibleEdits.map((e) => e.nativeFaceId).filter((id): id is string => Boolean(id)))
+    );
+    if (!faceIds.length) return;
+    void Promise.all(faceIds.map((fid) => ensureNativeFontFaceLoaded(fid)));
+  }, [isDesktopEngine, visibleEdits]);
+
   // Sync Right Status Bar
   useEffect(() => {
     if (!slot) return;
@@ -261,13 +486,13 @@ export function ContentEditView() {
     const hMm = Math.round(pageHPt * PT_TO_MM);
     let mainMsg =
       lang === "zh"
-        ? `点击画布任意原有文字即可原位改字（本页检出 ${textSpans.length} 处文字） · 支持拖入图片原位替换`
-        : `Click any existing PDF text on canvas to edit in-place (${textSpans.length} spans) · Drop image to replace`;
+        ? `点击画布任意原有文字即可原位直编（本页检出 ${textSpans.length} 处${layoutMode === "paragraph" ? "段落" : "文本行"}） · 支持拖入图片原位替换`
+        : `Click any PDF text on canvas to edit in-place (${textSpans.length} ${layoutMode === "paragraph" ? "blocks" : "lines"}) · Drop image to replace`;
     if (editingTextId && selectedText) {
       mainMsg =
         lang === "zh"
-          ? `原位改字 (${Math.round(selectedText.fontPt)}pt) · 拖边框移动 · 点空白处完成或按 Esc 退出`
-          : `Editing text (${Math.round(selectedText.fontPt)}pt) · Drag border to move · Click outside or Esc to finish`;
+          ? `原位直编 (${Math.round(selectedText.fontPt)}pt${selectedText.isStrippedNative ? " · 内容流无损" : ""}) · 点空白处完成或按 Esc 退出`
+          : `Editing text (${Math.round(selectedText.fontPt)}pt${selectedText.isStrippedNative ? " · Native Stream" : ""}) · Click outside or Esc to finish`;
     } else if (selectedText) {
       mainMsg =
         lang === "zh"
@@ -285,7 +510,7 @@ export function ContentEditView() {
       main: mainMsg,
       meta: `P${safeIdx + 1}/${pages.length} · ${wMm}×${hMm}mm · ${Math.round(zoom * 100)}%`
     });
-  }, [slot, safeIdx, pages.length, pageWPt, pageHPt, zoom, textSpans.length, editingTextId, selectedText, selectedImg, lang, t, setRightStatus]);
+  }, [slot, safeIdx, pages.length, pageWPt, pageHPt, zoom, textSpans.length, layoutMode, editingTextId, selectedText, selectedImg, lang, t, setRightStatus]);
 
   // Populate & focus inline contentEditable once when entering edit mode
   useEffect(() => {
@@ -313,18 +538,79 @@ export function ContentEditView() {
     setEditingTextId(null);
   }, [safeIdx]);
 
-  // Render base PDF page + image edits + rich typography text edits onto canvas
+  // Stable signature of natively stripped operators on the active slot
+  const strippedTargets = edits
+    .filter((ed) => (ed.modified || ed.isDeleted) && ed.opRefs && ed.opRefs.length > 0)
+    .map((ed) => ({
+      op_refs: ed.opRefs!,
+      fallback_rect: ed.origRect || null
+    }));
+  const strippedTargetsKey = strippedTargets
+    .map((t) => t.op_refs.map((r) => `${r.stream_key}:${r.op_index}`).join(","))
+    .join("|");
+
+  // Render base (or truly stripped clean-background) PDF page + image edits + rich typography text edits onto canvas
   useEffect(() => {
     if (!slot) return;
     let cancelled = false;
     void (async () => {
-      const cv = await getSlotPreviewCanvas(safeIdx);
-      if (cancelled || !cv || !canvasRef.current) return;
+      let baseCv = await getSlotPreviewCanvas(safeIdx);
+      if (cancelled || !baseCv || !canvasRef.current) return;
+
+      const doc = sourceDocs.get(slot.docId);
+      if (isDesktopEngine && doc && strippedTargetsKey) {
+        const cacheKey = `${slot.docId}_${slot.origIdx}_${slot.extraRot}_${strippedTargetsKey}`;
+        let cleanCv = strippedBgCacheRef.current.get(cacheKey);
+        if (!cleanCv) {
+          const ok = await registerPdfDocInEngine(doc.id, doc.rawBytes);
+          if (ok && !cancelled) {
+            const strippedBytes = await stripPageTextForPreview(doc.id, slot.origIdx, strippedTargets);
+            if (strippedBytes && !cancelled) {
+              let tempPdfDoc: any = null;
+              try {
+                tempPdfDoc = await pdfjsLib.getDocument({ data: strippedBytes.slice() }).promise;
+                const pg = await tempPdfDoc.getPage(slot.origIdx + 1);
+                const totalRot = ((doc.origPages[slot.origIdx]?.rot || 0) + slot.extraRot) % 360;
+                const vp1 = pg.getViewport({ scale: 1, rotation: totalRot });
+                const targetScale = Math.min(1080 / Math.max(vp1.width, 1), 1.8);
+                const vp = pg.getViewport({ scale: targetScale, rotation: totalRot });
+                const off = document.createElement("canvas");
+                off.width = Math.max(1, Math.round(vp.width));
+                off.height = Math.max(1, Math.round(vp.height));
+                const octx = off.getContext("2d")!;
+                octx.fillStyle = "#ffffff";
+                octx.fillRect(0, 0, off.width, off.height);
+                await pg.render({ canvasContext: octx, viewport: vp }).promise;
+                if (strippedBgCacheRef.current.size > 24) {
+                  strippedBgCacheRef.current.clear();
+                }
+                strippedBgCacheRef.current.set(cacheKey, off);
+                cleanCv = off;
+              } catch (err) {
+                console.warn("[ShibaPDF] Stripped preview render failed:", err);
+              } finally {
+                if (tempPdfDoc && typeof tempPdfDoc.destroy === "function") {
+                  try {
+                    void tempPdfDoc.destroy();
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (cleanCv && !cancelled) {
+          baseCv = cleanCv;
+        }
+      }
+
+      if (cancelled || !canvasRef.current) return;
       const dst = canvasRef.current;
-      dst.width = cv.width;
-      dst.height = cv.height;
+      dst.width = baseCv.width;
+      dst.height = baseCv.height;
       const ctx = dst.getContext("2d")!;
-      ctx.drawImage(cv, 0, 0);
+      ctx.drawImage(baseCv, 0, 0);
 
       if (ShibaImageEdit?.paintSlotImageEditsSync && imgEdits.length) {
         for (const im of imgEdits) {
@@ -339,6 +625,10 @@ export function ContentEditView() {
 
       const scale = dst.width / pageWPt;
       edits.forEach((ed) => {
+        if (ed.isDeleted) return;
+        // Keep pristine clicked original PDF text untouched until user modifies it
+        if (ed.origSpanId && ed.modified === false) return;
+
         if (ed.maskBg && ed.origRect) {
           ctx.fillStyle = ed.bgColor || "#ffffff";
           ctx.fillRect(
@@ -357,11 +647,11 @@ export function ContentEditView() {
             ed.v * dst.height,
             scale,
             pageWPt,
-            () => ed.fontFamily || DEFAULT_FONTS[0]
+            () => resolveEditFontStack(ed)
           );
         } else if (ed.text) {
           const px = Math.max(8, (ed.fontPt || 14) * scale);
-          const fam = ed.fontFamily || DEFAULT_FONTS[0];
+          const fam = resolveEditFontStack(ed);
           ctx.font = `${ed.italic ? "italic " : ""}${ed.bold ? "700" : "400"} ${px}px ${fam}`;
           ctx.fillStyle = ed.color || "#181817";
           ctx.textBaseline = "alphabetic";
@@ -375,9 +665,10 @@ export function ContentEditView() {
     return () => {
       cancelled = true;
     };
-  }, [safeIdx, slot, edits, imgEdits, editingTextId, pageWPt, getSlotPreviewCanvas]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [safeIdx, slot, edits, imgEdits, editingTextId, pageWPt, strippedTargetsKey, isDesktopEngine, sourceDocs, getSlotPreviewCanvas]);
 
-  // Extract clickable in-place PDF text spans & original embedded image hotspots
+  // Extract clickable PDF text blocks (with Rust graphics-state enrichment + paragraph reflow) & image hotspots
   useEffect(() => {
     if (!slot) return;
     const doc = sourceDocs.get(slot.docId);
@@ -385,13 +676,68 @@ export function ContentEditView() {
     let cancelled = false;
     void (async () => {
       try {
-        const [spans, imgs] = await Promise.all([
+        const nativePromise = isDesktopEngine
+          ? registerPdfDocInEngine(doc.id, doc.rawBytes).then((ok) =>
+              ok ? extractNativePageText(doc.id, slot.origIdx) : []
+            )
+          : Promise.resolve([]);
+
+        // On Web, ensure embedded PDF fonts are registered in CSS even if preflight was deferred
+        if (!isDesktopEngine && !doc.preflight && ShibaPrepress?.runPrepressPreflight) {
+          void ShibaPrepress.runPrepressPreflight(doc.rawBytes, doc.pdfJsDoc, doc.origPages).catch(() => null);
+        }
+
+        const [spans, nativeRuns, imgs] = await Promise.all([
           ShibaPrepress?.extractPageTextSpans ? ShibaPrepress.extractPageTextSpans(doc.pdfJsDoc, slot.origIdx + 1) : [],
+          nativePromise,
           extractOriginalImageBoxes(doc.pdfJsDoc, slot.origIdx + 1)
         ]);
-        if (!cancelled) {
-          setTextSpans(spans || []);
-          setOrigImages(imgs || []);
+        if (cancelled) return;
+
+        const blocks = buildEditableTextBlocks(spans || [], nativeRuns || [], pageWPt, pageHPt, layoutMode);
+        setTextSpans(blocks);
+        setOrigImages(imgs || []);
+
+        // Eagerly match & load native FontFaces for every unique original PDF font on this page
+        if (isDesktopEngine && blocks.length) {
+          const uniqueFonts = new Map<string, EditableTextBlock>();
+          for (const b of blocks) {
+            if (b.origFontName && !uniqueFonts.has(b.origFontName)) {
+              uniqueFonts.set(b.origFontName, b);
+            }
+          }
+          const resolvedEntries: Array<[string, { faceId: string; cssFamily: string; family: string; matchKind: string }]> = [];
+          await Promise.all(
+            Array.from(uniqueFonts.entries()).map(async ([origNm, sampleBlock]) => {
+              const matched = await matchNativeFont(
+                origNm,
+                sampleBlock.fontWeight || 400,
+                sampleBlock.italic,
+                sampleBlock.str.slice(0, 24)
+              );
+              if (matched) {
+                const cssFamily = await ensureNativeFontFaceLoaded(matched.face_id);
+                if (cssFamily) {
+                  resolvedEntries.push([
+                    origNm,
+                    {
+                      faceId: matched.face_id,
+                      cssFamily,
+                      family: matched.family,
+                      matchKind: matched.match_kind
+                    }
+                  ]);
+                }
+              }
+            })
+          );
+          if (!cancelled && resolvedEntries.length) {
+            setMatchedFontsByOrig((prev) => {
+              const next = { ...prev };
+              for (const [k, v] of resolvedEntries) next[k] = v;
+              return next;
+            });
+          }
         }
       } catch {
         if (!cancelled) {
@@ -403,9 +749,18 @@ export function ContentEditView() {
     return () => {
       cancelled = true;
     };
-  }, [slot?.docId, slot?.origIdx, sourceDocs]);
+  }, [slot?.docId, slot?.origIdx, sourceDocs, pageWPt, pageHPt, layoutMode, isDesktopEngine]);
 
   const handleLoadSystemFonts = async () => {
+    if (isDesktopEngine) {
+      const list = await listNativeFonts();
+      setNativeFonts(list);
+      pushToast(
+        lang === "zh" ? `已自动载入本机 ${list.length} 款矢量字体` : `Loaded ${list.length} native system fonts`,
+        "success"
+      );
+      return;
+    }
     const q = (window as any).queryLocalFonts;
     if (typeof q !== "function") {
       pushToast(t("sysFontsUnsupported"), "warn");
@@ -413,8 +768,15 @@ export function ContentEditView() {
     }
     try {
       const list = await q();
+      if (ShibaPrepress?.indexSystemFontData) {
+        ShibaPrepress.indexSystemFontData(list);
+      }
       const families = Array.from(new Set<string>(list.map((f: any) => String(f.family || "")).filter(Boolean))).sort();
       setSysFonts(families);
+      if (ShibaPrepress?.ensureLocalFontForPdfName) {
+        const origNames = Array.from(new Set(textSpans.map((b) => b.origFontName).filter(Boolean)));
+        await Promise.all(origNames.map((nm) => ShibaPrepress.ensureLocalFontForPdfName(nm)));
+      }
       pushToast(
         lang === "zh" ? `已读取本机 ${families.length} 款字体` : `Loaded ${families.length} local fonts`,
         "success"
@@ -464,38 +826,68 @@ export function ContentEditView() {
     setZoom((z) => Math.max(0.5, Math.min(2.4, Number((z + (ev.deltaY < 0 ? 0.12 : -0.12)).toFixed(2)))));
   };
 
-  const buildEditFromSpan = (span: any): TextEditItem => ({
-    id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    origSpanId: span.id,
-    u: span.u,
-    v: span.v,
-    text: span.str,
-    fontPt: span.fontPt || 12,
-    fontFamily: span.origFontName ? `"${span.origFontName}", ${DEFAULT_FONTS[0]}` : undefined,
-    fontKey: span.fontKey,
-    fontWeight: span.fontWeight || (span.bold ? 700 : 400),
-    ascent: span.ascent || 0.85,
-    color: "#000000",
-    bold: Boolean(span.bold),
-    italic: Boolean(span.italic),
-    textAlign: "left",
-    lineHeight: 1.08,
-    letterSpacing: 0,
-    opacity: 1,
-    boxWidthU: span.uw ? Math.max(0.04, span.uw) : undefined,
-    maskBg: true,
-    bgColor: "#ffffff",
-    origRect: span.maskRect || { u: span.u, v: span.v, uw: span.uw, vh: span.vh }
-  });
+  const buildEditFromBlock = (block: EditableTextBlock): TextEditItem => {
+    const matched = block.origFontName ? matchedFontsByOrig[block.origFontName] : undefined;
+    const initFontKey = block.fontKey || (block.origFontName ? `orig:${block.origFontName}` : "sans");
+    const initLh = block.lineHeight || 1.08;
+    const fontPx = Math.max(4, block.fontPt || 12) * (stageCssH / Math.max(1, pageHPt));
+    const fontStack = resolveEditFontStack({
+      nativeCssFamily: matched?.cssFamily,
+      fontKey: initFontKey
+    });
+    const baseOffPx = measureCssBaselinePx(fontStack, block.bold, block.italic, initLh, block.str, fontPx);
+    const baseRatio = Math.round((baseOffPx / Math.max(1, fontPx)) * 10000) / 10000;
+    const exactV = Math.max(0, (block.baselineV * stageCssH - baseOffPx) / Math.max(1, stageCssH));
 
-  const handleClickOriginalSpan = (span: any) => {
-    const existing = edits.find((e) => e.origSpanId === span.id);
+    const canNativeStrip = isDesktopEngine && block.opRefs.length > 0;
+    const sampled = !canNativeStrip ? sampleColorsAroundRect(canvasRef.current, block.maskRect) : null;
+    const fgColor =
+      block.fillColor || (block.color && block.color !== "#181817")
+        ? block.color
+        : sampled?.fg || "#181817";
+
+    return {
+      id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      origSpanId: block.id,
+      u: block.u,
+      v: exactV,
+      baselineV: block.baselineV,
+      text: block.str,
+      fontPt: block.fontPt || 12,
+      origFontName: block.origFontName || "",
+      fontKey: initFontKey,
+      fontWeight: block.fontWeight || (block.bold ? 700 : 400),
+      nativeFaceId: matched?.faceId,
+      nativeCssFamily: matched?.cssFamily,
+      ascent: baseRatio || block.ascent || 0.85,
+      color: fgColor,
+      fillColor: block.fillColor,
+      bold: Boolean(block.bold),
+      italic: Boolean(block.italic),
+      textAlign: block.textAlign || "left",
+      lineHeight: initLh,
+      letterSpacing: 0,
+      opacity: block.opacity ?? 1,
+      boxWidthU: block.isMultiLine ? block.boxWidthU : undefined,
+      isMultiLine: block.isMultiLine,
+      maskBg: !canNativeStrip,
+      bgColor: sampled?.bg || "#ffffff",
+      origRect: block.maskRect,
+      opRefs: block.opRefs,
+      modified: false,
+      isDeleted: false,
+      isStrippedNative: canNativeStrip
+    };
+  };
+
+  const handleClickOriginalSpan = (block: EditableTextBlock) => {
+    const existing = visibleEdits.find((e) => e.origSpanId === block.id);
     if (existing) {
       setSelectedIds([existing.id]);
       setEditingTextId(existing.id);
       return;
     }
-    const newEd = buildEditFromSpan(span);
+    const newEd = buildEditFromBlock(block);
     updateSlotEdits(safeIdx, { edits: [...edits, newEd] });
     setSelectedIds([newEd.id]);
     setEditingTextId(newEd.id);
@@ -551,15 +943,15 @@ export function ContentEditView() {
         }
       });
 
-      // If no existing edits matched, promote up to 24 intersected original PDF text spans
+      // If no existing edits matched, promote up to 24 intersected original PDF text blocks
       if (hitIds.length === 0 && (slot?.extraRot || 0) === 0) {
         const promoted: TextEditItem[] = [];
         stageEl.querySelectorAll<HTMLElement>(".pdf-text-hit[data-span-id]").forEach((hEl) => {
           const r = hEl.getBoundingClientRect();
           if (r.right >= mLeft && r.left <= mRight && r.bottom >= mTop && r.top <= mBottom) {
             const sp = textSpans.find((s) => s.id === hEl.dataset.spanId);
-            if (sp && !edits.some((e) => e.origSpanId === sp.id)) {
-              promoted.push(buildEditFromSpan(sp));
+            if (sp && !visibleEdits.some((e) => e.origSpanId === sp.id)) {
+              promoted.push(buildEditFromBlock(sp));
             }
           }
         });
@@ -598,6 +990,7 @@ export function ContentEditView() {
       id,
       u,
       v,
+      baselineV: null,
       text: lang === "zh" ? "输入文字" : "New text",
       fontPt: 16,
       color: "#000000",
@@ -608,7 +1001,9 @@ export function ContentEditView() {
       letterSpacing: 0,
       opacity: 1,
       maskBg: false,
-      bgColor: "#ffffff"
+      bgColor: "#ffffff",
+      modified: true,
+      isDeleted: false
     };
     updateSlotEdits(safeIdx, { edits: [...edits, newEd] });
     setSelectedIds([id]);
@@ -660,8 +1055,61 @@ export function ContentEditView() {
 
   const patchSelectedText = (patch: Partial<TextEditItem>) => {
     if (!selectedText) return;
+    const nextPatch: Partial<TextEditItem> = { ...patch, modified: true };
+    if ("v" in patch || "fontPt" in patch) {
+      nextPatch.baselineV = null;
+    }
+    if ("color" in patch && !("fillColor" in patch)) {
+      nextPatch.fillColor = undefined;
+    }
+    if ("bold" in patch && !("fontWeight" in patch)) {
+      nextPatch.fontWeight = patch.bold ? 700 : 400;
+    }
     updateSlotEdits(safeIdx, {
-      edits: edits.map((e) => (e.id === selectedText.id ? { ...e, ...patch } : e))
+      edits: edits.map((e) => (e.id === selectedText.id ? { ...e, ...nextPatch } : e))
+    });
+  };
+
+  const handleSelectFontChange = async (val: string) => {
+    if (!selectedText) return;
+    if (val.startsWith("native:")) {
+      const faceId = val.slice("native:".length);
+      const cssFamily = await ensureNativeFontFaceLoaded(faceId);
+      const found = nativeFonts.find((f) => f.face_id === faceId);
+      patchSelectedText({
+        nativeFaceId: faceId,
+        nativeCssFamily: cssFamily || undefined,
+        fontKey: found ? `local:${found.family}` : val,
+        fontFamily: found ? `"${found.family}", ${DEFAULT_FONTS[0]}` : undefined
+      });
+      return;
+    }
+    if (val.startsWith("orig:")) {
+      const origNm = val.slice(5);
+      const matched = matchedFontsByOrig[origNm];
+      patchSelectedText({
+        fontKey: val,
+        origFontName: origNm,
+        nativeFaceId: matched?.faceId,
+        nativeCssFamily: matched?.cssFamily,
+        fontFamily: undefined
+      });
+      return;
+    }
+    if (val.startsWith("local:")) {
+      patchSelectedText({
+        fontKey: val,
+        nativeFaceId: undefined,
+        nativeCssFamily: undefined,
+        fontFamily: undefined
+      });
+      return;
+    }
+    patchSelectedText({
+      fontFamily: val,
+      fontKey: undefined,
+      nativeFaceId: undefined,
+      nativeCssFamily: undefined
     });
   };
 
@@ -679,6 +1127,12 @@ export function ContentEditView() {
         id: `tx_${Date.now()}`,
         origSpanId: undefined,
         origRect: undefined,
+        opRefs: undefined,
+        isStrippedNative: false,
+        maskBg: false,
+        baselineV: null,
+        modified: true,
+        isDeleted: false,
         u: Math.min(0.92, selectedText.u + 0.03),
         v: Math.min(0.92, selectedText.v + 0.03)
       };
@@ -698,13 +1152,31 @@ export function ContentEditView() {
     }
   };
 
-  const deleteSelectedObject = () => {
-    if (!selectedIds.length) return;
-    const selSet = new Set(selectedIds);
+  const deleteByIdSet = (selSet: Set<string>) => {
+    const nextEdits: TextEditItem[] = [];
+    for (const x of edits) {
+      if (!selSet.has(x.id)) {
+        nextEdits.push(x);
+        continue;
+      }
+      if (x.origSpanId || (x.opRefs && x.opRefs.length > 0)) {
+        nextEdits.push({
+          ...x,
+          modified: true,
+          isDeleted: true,
+          text: ""
+        });
+      }
+    }
     updateSlotEdits(safeIdx, {
-      edits: edits.filter((x) => !selSet.has(x.id)),
+      edits: nextEdits,
       imgEdits: imgEdits.filter((x) => !selSet.has(x.id))
     });
+  };
+
+  const deleteSelectedObject = () => {
+    if (!selectedIds.length) return;
+    deleteByIdSet(new Set(selectedIds));
     setSelectedIds([]);
     setEditingTextId(null);
   };
@@ -726,11 +1198,7 @@ export function ContentEditView() {
       }
       if ((ev.key === "Delete" || ev.key === "Backspace") && selectedIds.length && !editingTextId) {
         ev.preventDefault();
-        const selSet = new Set(selectedIds);
-        updateSlotEdits(safeIdx, {
-          edits: edits.filter((x) => !selSet.has(x.id)),
-          imgEdits: imgEdits.filter((x) => !selSet.has(x.id))
-        });
+        deleteByIdSet(new Set(selectedIds));
         setSelectedIds([]);
         return;
       }
@@ -745,7 +1213,17 @@ export function ContentEditView() {
         const dv = ev.key === "ArrowUp" ? -stepPt / pageHPt : ev.key === "ArrowDown" ? stepPt / pageHPt : 0;
         const selSet = new Set(selectedIds);
         updateSlotEdits(safeIdx, {
-          edits: edits.map((e) => (selSet.has(e.id) ? { ...e, u: Math.max(0, Math.min(0.98, e.u + du)), v: Math.max(0, Math.min(0.98, e.v + dv)) } : e)),
+          edits: edits.map((e) =>
+            selSet.has(e.id)
+              ? {
+                  ...e,
+                  modified: true,
+                  baselineV: dv !== 0 ? null : e.baselineV,
+                  u: Math.max(0, Math.min(0.98, e.u + du)),
+                  v: Math.max(0, Math.min(0.98, e.v + dv))
+                }
+              : e
+          ),
           imgEdits: imgEdits.map((im) =>
             selSet.has(im.id) ? { ...im, u: Math.max(0, Math.min(0.98, im.u + du)), v: Math.max(0, Math.min(0.98, im.v + dv)) } : im
           )
@@ -754,6 +1232,7 @@ export function ContentEditView() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placingNewText, selectedIds, editingTextId, safeIdx, edits, imgEdits, pageWPt, pageHPt, updateSlotEdits]);
 
   const startDrag = (ev: React.PointerEvent, kind: "text" | "img" | "resize-img" | "resize-text", item: any) => {
@@ -787,12 +1266,16 @@ export function ContentEditView() {
       const nextU = Math.max(0, Math.min(0.96, d.origU + du));
       const nextV = Math.max(0, Math.min(0.96, d.origV + dv));
       updateSlotEdits(safeIdx, {
-        edits: edits.map((e) => (e.id === d.id ? { ...e, u: nextU, v: nextV } : e))
+        edits: edits.map((e) =>
+          e.id === d.id ? { ...e, u: nextU, v: nextV, modified: true, baselineV: null } : e
+        )
       });
     } else if (d.kind === "resize-text") {
       const nextBoxW = Math.max(0.04, Math.min(0.98 - d.origU, (d.origUw || 0.2) + du));
       updateSlotEdits(safeIdx, {
-        edits: edits.map((e) => (e.id === d.id ? { ...e, boxWidthU: nextBoxW } : e))
+        edits: edits.map((e) =>
+          e.id === d.id ? { ...e, boxWidthU: nextBoxW, modified: true } : e
+        )
       });
     } else if (d.kind === "img") {
       const nextU = Math.max(0, Math.min(0.95, d.origU + du));
@@ -840,7 +1323,7 @@ export function ContentEditView() {
     const clonedImgs = imgEdits.map((im) => ({ ...im }));
     const targets = [
       ...clonedEdits
-        .filter((e) => selectedIds.includes(e.id))
+        .filter((e) => !e.isDeleted && selectedIds.includes(e.id))
         .map((e) => ({
           ref: e,
           kind: "text",
@@ -855,6 +1338,14 @@ export function ContentEditView() {
     ];
     if (!targets.length || !ShibaEditProps?.alignAndDistributeItems) return;
     if (ShibaEditProps.alignAndDistributeItems(targets, op)) {
+      const isVerticalOp = op === "top" || op === "center-v" || op === "bottom" || op === "distribute-v";
+      targets.forEach((tItem) => {
+        if (tItem.kind === "text") {
+          const textRef = tItem.ref as TextEditItem;
+          textRef.modified = true;
+          if (isVerticalOp) textRef.baselineV = null;
+        }
+      });
       updateSlotEdits(safeIdx, { edits: clonedEdits, imgEdits: clonedImgs });
     }
   };
@@ -863,17 +1354,19 @@ export function ContentEditView() {
     setExporting(true);
     try {
       const mergedBytes = await buildWorkspacePdfBytes();
-      const outDoc = await PDFLib.PDFDocument.load(mergedBytes, { ignoreEncryption: true });
+      const hasAnyImgEdits = pages.some((p) => (p.imgEdits?.length || 0) > 0);
+      let baseBytes: Uint8Array = mergedBytes;
 
-      for (let i = 0; i < pages.length; i++) {
-        const s = pages[i];
-        const pg = outDoc.getPage(i);
-        const { width, height } = pg.getSize();
-        const crop = { x: 0, y: 0, width, height };
-
-        if (s.imgEdits?.length && ShibaImageEdit?.applySlotImageEditsToPdfPage) {
+      if (hasAnyImgEdits) {
+        const imgDoc = await PDFLib.PDFDocument.load(mergedBytes, { ignoreEncryption: true });
+        for (let i = 0; i < pages.length; i++) {
+          const s = pages[i];
+          if (!s.imgEdits?.length || !ShibaImageEdit?.applySlotImageEditsToPdfPage) continue;
+          const pg = imgDoc.getPage(i);
+          const { width, height } = pg.getSize();
+          const crop = { x: 0, y: 0, width, height };
           await ShibaImageEdit.applySlotImageEditsToPdfPage(
-            outDoc,
+            imgDoc,
             pg,
             s,
             crop,
@@ -894,48 +1387,124 @@ export function ContentEditView() {
             }
           );
         }
+        baseBytes = await imgDoc.save({ useObjectStreams: true });
+      }
 
-        for (const ed of (s.edits || []) as TextEditItem[]) {
-          if (ed.maskBg && ed.origRect) {
-            const hex = (ed.bgColor || "#ffffff").replace("#", "");
-            pg.drawRectangle({
-              x: ed.origRect.u * width - 0.5,
-              y: (1 - ed.origRect.v - ed.origRect.vh) * height - 0.5,
-              width: ed.origRect.uw * width + 1,
-              height: ed.origRect.vh * height + 1,
-              color: PDFLib.rgb(
-                parseInt(hex.slice(0, 2) || "ff", 16) / 255,
-                parseInt(hex.slice(2, 4) || "ff", 16) / 255,
-                parseInt(hex.slice(4, 6) || "ff", 16) / 255
-              )
-            });
+      const activeTextPages = pages
+        .map((s, pageIdx) => ({
+          page_index: pageIdx,
+          items: ((s.edits || []) as TextEditItem[])
+            .filter((ed) => ed.modified !== false || ed.isDeleted)
+            .map(
+              (ed): VectorTextItem => ({
+                u: ed.u,
+                v: ed.v,
+                baseline_v: typeof ed.baselineV === "number" ? ed.baselineV : null,
+                text: ed.text || "",
+                font_pt: ed.fontPt || 12,
+                face_id: ed.nativeFaceId,
+                orig_font_name: ed.origFontName,
+                font_key: ed.fontKey,
+                font_weight: ed.fontWeight || (ed.bold ? 700 : 400),
+                bold: Boolean(ed.bold),
+                italic: Boolean(ed.italic),
+                underline: Boolean(ed.underline),
+                strike: Boolean(ed.strike),
+                text_align: ed.textAlign || "left",
+                line_height: ed.lineHeight ?? 1.12,
+                letter_spacing: ed.letterSpacing ?? 0,
+                opacity: ed.opacity ?? 1,
+                box_width_u: ed.boxWidthU,
+                color_hex: ed.color || "#000000",
+                fill_color: ed.fillColor,
+                mask_bg: Boolean(ed.maskBg),
+                bg_color: ed.bgColor || "#ffffff",
+                orig_rect: ed.origRect,
+                op_refs: ed.opRefs || [],
+                modified: ed.modified !== false,
+                is_deleted: Boolean(ed.isDeleted)
+              })
+            )
+        }))
+        .filter((p) => p.items.length > 0);
+
+      let finalBytes: Uint8Array | null = null;
+      let usedVectorExport = false;
+
+      if (isDesktopEngine && activeTextPages.length > 0) {
+        const exportDocId = `__export_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        try {
+          const ok = await registerPdfDocInEngine(exportDocId, baseBytes, true);
+          if (ok) {
+            finalBytes = await exportVectorEditedPdf(exportDocId, activeTextPages as VectorPageEdits[]);
+            usedVectorExport = Boolean(finalBytes && finalBytes.length > 0);
           }
-          if (ed.text && ed.text.trim()) {
-            if (ShibaEditProps?.renderRichTextStampPng) {
-              const stamp = ShibaEditProps.renderRichTextStampPng(
-                ed,
-                width,
-                () => ed.fontFamily || DEFAULT_FONTS[0]
-              );
-              const emb = await outDoc.embedPng(stamp.bytes);
-              pg.drawImage(emb, {
-                x: ed.u * width - stamp.padPt,
-                y: (1 - ed.v) * height - stamp.ptH + stamp.padPt,
-                width: stamp.ptW,
-                height: stamp.ptH
-              });
-            }
-          }
+        } catch (vecErr) {
+          console.warn("[ShibaPDF] Native vector export failed, falling back to pdf-lib:", vecErr);
+        } finally {
+          void releasePdfDocFromEngine(exportDocId);
         }
       }
 
-      const bytes = await outDoc.save({ useObjectStreams: true });
+      if (!finalBytes) {
+        const outDoc = await PDFLib.PDFDocument.load(baseBytes, { ignoreEncryption: true });
+        for (let i = 0; i < pages.length; i++) {
+          const s = pages[i];
+          const pg = outDoc.getPage(i);
+          const { width, height } = pg.getSize();
+
+          for (const ed of (s.edits || []) as TextEditItem[]) {
+            if (ed.origSpanId && ed.modified === false) continue;
+            if (ed.maskBg && ed.origRect) {
+              const hex = (ed.bgColor || "#ffffff").replace("#", "");
+              pg.drawRectangle({
+                x: ed.origRect.u * width - 0.5,
+                y: (1 - ed.origRect.v - ed.origRect.vh) * height - 0.5,
+                width: ed.origRect.uw * width + 1,
+                height: ed.origRect.vh * height + 1,
+                color: PDFLib.rgb(
+                  parseInt(hex.slice(0, 2) || "ff", 16) / 255,
+                  parseInt(hex.slice(2, 4) || "ff", 16) / 255,
+                  parseInt(hex.slice(4, 6) || "ff", 16) / 255
+                )
+              });
+            }
+            if (!ed.isDeleted && ed.text && ed.text.trim()) {
+              if (ShibaEditProps?.renderRichTextStampPng) {
+                const stamp = ShibaEditProps.renderRichTextStampPng(
+                  ed,
+                  width,
+                  () => resolveEditFontStack(ed)
+                );
+                const emb = await outDoc.embedPng(stamp.bytes);
+                pg.drawImage(emb, {
+                  x: ed.u * width - stamp.padPt,
+                  y: (1 - ed.v) * height - stamp.ptH + stamp.padPt,
+                  width: stamp.ptW,
+                  height: stamp.ptH
+                });
+              }
+            }
+          }
+        }
+        finalBytes = await outDoc.save({ useObjectStreams: true });
+      }
+
       const stem = (sourceDocs.get(docOrder[0])?.name || "ShibaPDF").replace(/\.pdf$/i, "");
       await saveBlobToDisk(
-        new Blob([bytes as unknown as BlobPart], { type: "application/pdf" }),
+        new Blob([finalBytes as unknown as BlobPart], { type: "application/pdf" }),
         `${stem}_edited.pdf`
       );
-      pushToast(lang === "zh" ? "已导出原位编辑 PDF（完整支持中文与富文本排版）" : "Exported edited PDF", "success");
+      pushToast(
+        usedVectorExport
+          ? lang === "zh"
+            ? "已导出真矢量直编 PDF（无遮罩 · 子集嵌入原字体 · 保留 CMYK/K100）"
+            : "Exported true-vector edited PDF (subset fonts & CMYK preserved)"
+          : lang === "zh"
+            ? "已导出原位编辑 PDF（完整支持中文与富文本排版）"
+            : "Exported edited PDF",
+        "success"
+      );
     } catch (err: any) {
       pushToast(t("errExportPdf") + (err?.message || String(err)), "error");
     } finally {
@@ -967,6 +1536,26 @@ export function ContentEditView() {
             <Trash2 size={14} />
             <span>{t("deletePageBtn")}</span>
           </button>
+
+          <div
+            className="soft-pills"
+            title={lang === "zh" ? "切换段落重排识别或逐行精确编辑" : "Switch between Paragraph Reflow and Single-Line mode"}
+          >
+            <button
+              type="button"
+              className={`soft-pill${layoutMode === "paragraph" ? " active" : ""}`}
+              onClick={() => setLayoutMode("paragraph")}
+            >
+              {lang === "zh" ? "段落" : "Paragraph"}
+            </button>
+            <button
+              type="button"
+              className={`soft-pill${layoutMode === "line" ? " active" : ""}`}
+              onClick={() => setLayoutMode("line")}
+            >
+              {lang === "zh" ? "单行" : "Line"}
+            </button>
+          </div>
 
           {selectedIds.length >= 2 && (
             <div id="multiAlignGroup" className="soft-pills">
@@ -1151,39 +1740,50 @@ export function ContentEditView() {
                   />
                 ))}
 
-              {/* Clickable Original PDF Text Spans Overlay for Zero-Shift In-Place Editing */}
+              {/* Clickable Original PDF Text Blocks Overlay for Zero-Shift In-Place Editing */}
               {!placingNewText &&
-                textSpans.map((sp) => (
-                  <div
-                    key={sp.id}
-                    className="pdf-text-hit"
-                    data-span-id={sp.id}
-                    title={lang === "zh" ? `点击原位编辑: ${sp.str}` : `Click to edit: ${sp.str}`}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      handleClickOriginalSpan(sp);
-                    }}
-                    style={{
-                      position: "absolute",
-                      left: `${sp.u * 100}%`,
-                      top: `${sp.v * 100}%`,
-                      width: `${sp.uw * 100}%`,
-                      height: `${sp.vh * 100}%`,
-                      cursor: "text",
-                      borderRadius: 2,
-                      border: "1px solid transparent",
-                      transition: "background 120ms, border-color 120ms"
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = "var(--accent-soft)";
-                      e.currentTarget.style.borderColor = "var(--accent-ring)";
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = "transparent";
-                      e.currentTarget.style.borderColor = "transparent";
-                    }}
-                  />
-                ))}
+                textSpans
+                  .filter((sp) => {
+                    if (edits.some((e) => e.origSpanId === sp.id)) return false;
+                    if (sp.opRefs.length) {
+                      const spKeys = new Set(sp.opRefs.map((r) => `${r.stream_key}:${r.op_index}`));
+                      if (edits.some((e) => e.opRefs?.some((r) => spKeys.has(`${r.stream_key}:${r.op_index}`)))) {
+                        return false;
+                      }
+                    }
+                    return true;
+                  })
+                  .map((sp) => (
+                    <div
+                      key={sp.id}
+                      className="pdf-text-hit"
+                      data-span-id={sp.id}
+                      title={lang === "zh" ? `点击原位直编: ${sp.str}` : `Click to edit: ${sp.str}`}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        handleClickOriginalSpan(sp);
+                      }}
+                      style={{
+                        position: "absolute",
+                        left: `${sp.u * 100}%`,
+                        top: `${sp.v * 100}%`,
+                        width: `${sp.uw * 100}%`,
+                        height: `${sp.vh * 100}%`,
+                        cursor: "text",
+                        borderRadius: 2,
+                        border: "1px solid transparent",
+                        transition: "background 120ms, border-color 120ms"
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.background = "var(--accent-soft)";
+                        e.currentTarget.style.borderColor = "var(--accent-ring)";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = "transparent";
+                        e.currentTarget.style.borderColor = "transparent";
+                      }}
+                    />
+                  ))}
 
               {/* Draggable Image Edit Handles */}
               {imgEdits.map((im) => {
@@ -1227,19 +1827,47 @@ export function ContentEditView() {
               })}
 
               {/* Draggable & In-Place ContentEditable Text Edit Boxes */}
-              {edits.map((ed) => {
+              {visibleEdits.map((ed) => {
                 const isSel = selectedIds.includes(ed.id);
                 const isMulti = selectedIds.length >= 2 && isSel;
                 const isEditing = editingTextId === ed.id;
+                const isPristine = Boolean(ed.origSpanId && ed.modified === false);
                 const fontCssPx = Math.max(8, (ed.fontPt || 14) * (stageCssW / pageWPt));
-                const boxW = ed.boxWidthU ? `${Math.max(4, ed.boxWidthU * 100)}%` : ed.origRect ? `${Math.max(4, ed.origRect.uw * 100)}%` : undefined;
+                const fontStack = resolveEditFontStack(ed);
+                const lhVal = ed.lineHeight ?? 1.12;
+                const baseOffPx = measureCssBaselinePx(
+                  fontStack,
+                  Boolean(ed.bold),
+                  Boolean(ed.italic),
+                  lhVal,
+                  ed.text,
+                  fontCssPx
+                );
+                const topPx =
+                  typeof ed.baselineV === "number"
+                    ? Math.max(0, ed.baselineV * stageCssH - baseOffPx)
+                    : ed.v * stageCssH;
+
+                const boxW = ed.boxWidthU ? `${Math.max(4, ed.boxWidthU * 100)}%` : undefined;
                 const boxH = ed.origRect ? `${Math.max(1.5, ed.origRect.vh * 100)}%` : undefined;
+
+                const editBg = isPristine
+                  ? "transparent"
+                  : isEditing
+                    ? ed.maskBg
+                      ? ed.bgColor || "#ffffff"
+                      : ed.isStrippedNative
+                        ? "transparent"
+                        : "rgba(255, 255, 255, 0.85)"
+                    : isSel
+                      ? "var(--accent-soft)"
+                      : "transparent";
 
                 return (
                   <div
                     key={ed.id}
                     data-edit-id={ed.id}
-                    className={`text-box-wrap${isMulti ? " multi-selected" : ""}`}
+                    className={`text-box-wrap${isSel ? " selected" : ""}${isMulti ? " multi-selected" : ""}`}
                     onPointerDown={(ev) => {
                       if (isEditing) {
                         ev.stopPropagation();
@@ -1266,21 +1894,13 @@ export function ContentEditView() {
                     style={{
                       position: "absolute",
                       left: `${ed.u * 100}%`,
-                      top: `${ed.v * 100}%`,
-                      minWidth: boxW || 32,
-                      width: ed.boxWidthU ? `${ed.boxWidthU * 100}%` : undefined,
-                      minHeight: boxH || Math.round(fontCssPx * 1.15),
+                      top: `${topPx}px`,
+                      minWidth: boxW || 20,
+                      width: boxW,
+                      minHeight: boxH || Math.round(fontCssPx * 1.1),
                       padding: 0,
-                      border: isEditing || isSel ? "1.5px solid var(--accent)" : "1px dashed var(--accent-ring)",
-                      borderRadius: 3,
                       cursor: isEditing ? "text" : "move",
-                      background: isEditing
-                        ? ed.maskBg
-                          ? ed.bgColor || "#ffffff"
-                          : "rgba(255, 255, 255, 0.85)"
-                        : isSel
-                          ? "var(--accent-soft)"
-                          : "transparent",
+                      background: editBg,
                       boxShadow: isEditing ? "0 0 0 3px var(--accent-soft)" : "none",
                       zIndex: isEditing ? 30 : isSel ? 20 : 10
                     }}
@@ -1306,13 +1926,16 @@ export function ContentEditView() {
                     {isEditing && (
                       <div
                         ref={inlineEditorRef}
+                        className={`editable-text-node${isPristine ? " pristine-orig" : ""}`}
                         contentEditable
                         suppressContentEditableWarning
                         spellCheck={false}
                         onInput={(ev) => {
                           const nextText = ev.currentTarget.innerText.replace(/\r\n/g, "\n");
                           updateSlotEdits(safeIdx, {
-                            edits: edits.map((item) => (item.id === ed.id ? { ...item, text: nextText } : item))
+                            edits: edits.map((item) =>
+                              item.id === ed.id ? { ...item, text: nextText, modified: true } : item
+                            )
                           });
                         }}
                         onKeyDown={(ev) => {
@@ -1327,19 +1950,20 @@ export function ContentEditView() {
                         style={{
                           outline: "none",
                           fontSize: `${fontCssPx}px`,
-                          lineHeight: ed.lineHeight ?? 1.15,
+                          lineHeight: lhVal,
                           letterSpacing: ed.letterSpacing ? `${ed.letterSpacing * (stageCssW / pageWPt)}px` : undefined,
                           textAlign: ed.textAlign || "left",
                           textDecoration: `${ed.underline ? "underline " : ""}${ed.strike ? "line-through" : ""}`.trim() || "none",
                           opacity: ed.opacity ?? 1,
-                          fontFamily: ed.fontFamily || DEFAULT_FONTS[0],
-                          fontWeight: ed.bold ? 700 : 400,
+                          fontFamily: fontStack,
+                          fontWeight: ed.bold ? 700 : ed.fontWeight || 400,
                           fontStyle: ed.italic ? "italic" : "normal",
-                          color: ed.color || "#000000",
-                          whiteSpace: "pre-wrap",
-                          wordBreak: "break-word",
-                          minWidth: 24,
-                          padding: "0 2px"
+                          color: ed.color || "#181817",
+                          caretColor: ed.color || "#181817",
+                          whiteSpace: ed.boxWidthU ? "pre-wrap" : "pre",
+                          wordBreak: ed.boxWidthU ? "break-word" : "normal",
+                          minWidth: 14,
+                          padding: 0
                         }}
                       />
                     )}
@@ -1574,15 +2198,36 @@ export function ContentEditView() {
                     style={{ height: 24, padding: "0 6px", fontSize: 12 }}
                     onClick={handleLoadSystemFonts}
                   >
-                    {sysFonts.length
+                    {isDesktopEngine
                       ? lang === "zh"
-                        ? `本机字体 (${sysFonts.length})`
-                        : `Local (${sysFonts.length})`
-                      : lang === "zh"
-                        ? "读取本机字体"
-                        : "Local Fonts"}
+                        ? `系统字库 (${nativeFonts.length})`
+                        : `OS Fonts (${nativeFonts.length})`
+                      : sysFonts.length
+                        ? lang === "zh"
+                          ? `本机字体 (${sysFonts.length})`
+                          : `Local (${sysFonts.length})`
+                        : lang === "zh"
+                          ? "读取本机字体"
+                          : "Local Fonts"}
                   </button>
                 </div>
+
+                {selectedText.isStrippedNative && (
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      padding: "5px 8px",
+                      borderRadius: 6,
+                      background: "var(--accent-soft)",
+                      color: "var(--accent)",
+                      fontWeight: 500
+                    }}
+                  >
+                    {lang === "zh"
+                      ? `内容流原生直编 · 无遮罩 · 矢量导出${selectedText.fillColor?.space === "cmyk" ? " · 保留 CMYK" : ""}`
+                      : `Native Stream Direct Edit · Zero Mask · Vector Export${selectedText.fillColor?.space === "cmyk" ? " · CMYK" : ""}`}
+                  </div>
+                )}
 
                 <textarea
                   rows={2}
@@ -1603,9 +2248,20 @@ export function ContentEditView() {
 
                 <select
                   className="prop-select"
-                  value={selectedText.fontFamily || DEFAULT_FONTS[0]}
-                  onChange={(e) => patchSelectedText({ fontFamily: e.target.value })}
+                  value={
+                    selectedText.nativeFaceId && !selectedText.fontKey?.startsWith("orig:")
+                      ? `native:${selectedText.nativeFaceId}`
+                      : selectedText.fontKey || selectedText.fontFamily || DEFAULT_FONTS[0]
+                  }
+                  onChange={(e) => void handleSelectFontChange(e.target.value)}
                 >
+                  {selectedText.origFontName && (
+                    <option value={`orig:${selectedText.origFontName}`}>
+                      {lang === "zh"
+                        ? `原文档字体: ${selectedText.origFontName}${matchedFontsByOrig[selectedText.origFontName] ? ` → ${matchedFontsByOrig[selectedText.origFontName].family}` : ""}`
+                        : `Original: ${selectedText.origFontName}`}
+                    </option>
+                  )}
                   <option value={DEFAULT_FONTS[0]}>{lang === "zh" ? "默认无衬线" : "System Sans"}</option>
                   <option value={DEFAULT_FONTS[1]}>{lang === "zh" ? "微软雅黑 / 苹方" : "YaHei / PingFang"}</option>
                   <option value={DEFAULT_FONTS[2]}>{lang === "zh" ? "宋体 / Serif" : "Songti / Serif"}</option>
@@ -1613,14 +2269,21 @@ export function ContentEditView() {
                   <option value={DEFAULT_FONTS[4]}>{lang === "zh" ? "楷体 / KaiTi" : "KaiTi"}</option>
                   <option value={DEFAULT_FONTS[5]}>Georgia / Times</option>
                   <option value={DEFAULT_FONTS[6]}>Courier Mono</option>
-                  {selectedText.fontFamily && !DEFAULT_FONTS.includes(selectedText.fontFamily) && !sysFonts.some((f) => `"${f}", sans-serif` === selectedText.fontFamily) && (
-                    <option value={selectedText.fontFamily}>{selectedText.fontFamily.split(",")[0].replace(/"/g, "")}</option>
+                  {nativeFonts.length > 0 && (
+                    <optgroup label={lang === "zh" ? "系统原生字库 (矢量嵌入)" : "OS Native Fonts (Vector)"}>
+                      {nativeFonts.map((f) => (
+                        <option key={f.face_id} value={`native:${f.face_id}`}>
+                          {f.family}
+                        </option>
+                      ))}
+                    </optgroup>
                   )}
-                  {sysFonts.map((f) => (
-                    <option key={f} value={`"${f}", sans-serif`}>
-                      {f}
-                    </option>
-                  ))}
+                  {!isDesktopEngine &&
+                    sysFonts.map((f) => (
+                      <option key={f} value={`local:${f}`}>
+                        {f}
+                      </option>
+                    ))}
                 </select>
 
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>

@@ -4,6 +4,7 @@ import { PDFLib, pdfjsLib } from "@/core/pdf-runtime";
 import { computeExternalLoadPercent } from "@/core/reader-layout";
 import { createLruCache, createUndoAssetStore, releaseCanvas } from "@/core/runtime-utils";
 import { ShibaConvert, ShibaImageEdit, ShibaPrepress } from "@/core/engines";
+import { releasePdfDocFromEngine } from "@/core/native-pdf-edit";
 import { readLocalPdfPaths, saveBlobToDisk, takePendingOpenFiles } from "@/platform/files";
 import {
   clearWorkspaceStorage,
@@ -549,6 +550,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       destroyPdfJsDoc(removed);
       bitmapCache.purgeByPrefix(`${docId}_`);
       void deleteSourceDocBinary(docId);
+      void releasePdfDocFromEngine(docId);
 
       const nextOrder = s.docOrder.filter((id) => id !== docId);
       const nextPages = s.pages.filter((p) => p.docId !== docId);
@@ -568,7 +570,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
     clearAll: () => {
       const s = get();
-      s.sourceDocs.forEach((entry) => destroyPdfJsDoc(entry));
+      s.sourceDocs.forEach((entry, docId) => {
+        destroyPdfJsDoc(entry);
+        void releasePdfDocFromEngine(docId);
+      });
       bitmapCache.clear();
       inFlightPreviewRenders.clear();
       undoAssets.clear();
