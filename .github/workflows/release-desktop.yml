@@ -12,10 +12,10 @@ jobs:
   build-offline-html:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
       - run: |
           npm ci
@@ -33,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
+          - platform: macos-15-intel
             args: "--target universal-apple-darwin"
           - platform: ubuntu-22.04
             args: ""
@@ -42,17 +42,17 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ startsWith(matrix.platform, 'macos-') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Install Linux webkit2gtk dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -95,7 +95,7 @@ jobs:
 
   attach-offline-html:
     needs: [build-offline-html, publish-tauri]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ always() && needs.build-offline-html.result == 'success' && startsWith(github.ref, 'refs/tags/v') && needs.publish-tauri.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download Offline HTML artifact
@@ -108,4 +108,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}" dist-offline/ShibaPDF_Offline_Studio.html --repo "${GITHUB_REPOSITORY}" --clobber
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist-offline/ShibaPDF_Offline_Studio.html --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            echo "Release ${GITHUB_REF_NAME} does not exist; skipping offline HTML upload."
+            exit 1
+          fi
