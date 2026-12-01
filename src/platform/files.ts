@@ -1,5 +1,17 @@
 // Cross-Platform File Bridge (Web / Single-File Offline HTML / Tauri v2 Native Desktop)
 
+export interface WindowsShellStatus {
+  supported: boolean;
+  openWithRegistered: boolean;
+  isDefaultPdfApp: boolean;
+  defaultProgId: string;
+  thumbDllPresent: boolean;
+  thumbComRegistered: boolean;
+  activeThumbHandler: string;
+  activeThumbHandlerName: string;
+  needsRepair: boolean;
+}
+
 export function isTauriDesktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -17,6 +29,78 @@ function guessMime(name: string): string {
   if (lower.endsWith(".webp")) return "image/webp";
   if (lower.endsWith(".zip")) return "application/zip";
   return "application/octet-stream";
+}
+
+export async function readLocalPdfPaths(paths: string[]): Promise<File[]> {
+  if (!isTauriDesktop() || !paths.length) return [];
+  const { invoke } = await import("@tauri-apps/api/core");
+  const files: File[] = [];
+  for (const p of paths) {
+    try {
+      const buf = await invoke<ArrayBuffer>("read_local_pdf", { path: p });
+      const bytes = new Uint8Array(buf);
+      const name = getBasename(p);
+      files.push(new File([bytes], name, { type: "application/pdf" }));
+    } catch (err) {
+      console.warn("[ShibaPDF] Failed to read local PDF:", p, err);
+    }
+  }
+  return files;
+}
+
+export async function takePendingOpenFiles(): Promise<string[]> {
+  if (!isTauriDesktop()) return [];
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const paths = await invoke<string[]>("take_pending_open_files");
+    return Array.isArray(paths) ? paths : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function listenOpenPdfFiles(onPaths: (paths: string[]) => void): Promise<() => void> {
+  if (!isTauriDesktop()) return () => {};
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const unlisten = await listen<string[]>("open-pdf-files", async (ev) => {
+      const drained = await invoke<string[]>("take_pending_open_files").catch(() => [] as string[]);
+      const paths = drained.length ? drained : Array.isArray(ev.payload) ? ev.payload : [];
+      if (paths.length) {
+        onPaths(paths);
+      }
+    });
+    return unlisten;
+  } catch {
+    return () => {};
+  }
+}
+
+export async function getWindowsShellStatus(): Promise<WindowsShellStatus | null> {
+  if (!isTauriDesktop()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<WindowsShellStatus>("get_windows_shell_status");
+  } catch {
+    return null;
+  }
+}
+
+export async function repairWindowsShellIntegration(
+  forceThumbnailHandler = true
+): Promise<WindowsShellStatus | null> {
+  if (!isTauriDesktop()) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<WindowsShellStatus>("repair_windows_shell_integration", {
+    forceThumbnailHandler
+  });
+}
+
+export async function openWindowsDefaultApps(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("open_windows_default_apps");
 }
 
 export async function saveBlobToDisk(blob: Blob, filename: string): Promise<boolean> {

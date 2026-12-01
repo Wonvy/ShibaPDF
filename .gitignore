@@ -6,6 +6,8 @@ npm-debug.log*
 dist/
 dist-offline/
 src-tauri/target/
+src-tauri/thumb-provider/target/
+src-tauri/resources/*.dll
 
 # OS & Editor
 .DS_Store

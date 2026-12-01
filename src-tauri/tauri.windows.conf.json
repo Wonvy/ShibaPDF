@@ -1,0 +1,15 @@
+{
+  "build": {
+    "beforeDevCommand": "node scripts/build-win-thumb.mjs && npm run dev"
+  },
+  "bundle": {
+    "resources": {
+      "resources/shibapdf_thumb.dll": "shibapdf_thumb.dll"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "./nsis/hooks.nsh"
+      }
+    }
+  }
+}

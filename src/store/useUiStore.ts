@@ -1,10 +1,10 @@
-// UI Store: Theme, Language, Navigation Pillars, Splitters, Toasts, and Modals
+// UI Store: Theme, Language, Navigation Pillars, Reader State, Splitters, Toasts, and Modals
 import { create } from "zustand";
 import { translate } from "@/core/engines";
 
 export type Lang = "zh" | "en";
 export type Theme = "dark" | "light" | "paper";
-export type Pillar = "pages" | "merge" | "prepress" | "preflight" | "convert";
+export type Pillar = "read" | "pages" | "merge" | "prepress" | "preflight" | "convert";
 export type PagesSub = "organize" | "text" | "annotate";
 export type PrepressSub = "impose" | "split" | "bleed" | "k100";
 export type ConvertSub = "compress" | "img" | "imgpdf";
@@ -27,6 +27,7 @@ interface UiState {
   lang: Lang;
   theme: Theme;
   pillar: Pillar;
+  readerFocus: boolean;
   openGroups: Record<"pages" | "prepress" | "convert", boolean>;
   pagesSub: PagesSub;
   prepressSub: PrepressSub;
@@ -38,6 +39,7 @@ interface UiState {
   navSubLayout: "list" | "grid";
   mobileRailOpen: boolean;
   infoModalOpen: boolean;
+  shellModalOpen: boolean;
   flipbookTrigger: number;
   rightStatus: RightStatusInfo;
   toasts: ToastItem[];
@@ -48,6 +50,7 @@ interface UiState {
   setTheme: (theme: Theme) => void;
   toggleTheme: () => void;
   setPillar: (pillar: Pillar) => void;
+  setReaderFocus: (focus: boolean) => void;
   toggleGroup: (grp: "pages" | "prepress" | "convert") => void;
   setPagesSub: (sub: PagesSub) => void;
   setPrepressSub: (sub: PrepressSub) => void;
@@ -59,6 +62,7 @@ interface UiState {
   setNavSubLayout: (layout: "list" | "grid") => void;
   setMobileRailOpen: (open: boolean) => void;
   setInfoModalOpen: (open: boolean) => void;
+  setShellModalOpen: (open: boolean) => void;
   openFlipbook: () => void;
   setRightStatus: (status: RightStatusInfo) => void;
   pushToast: (message: string, kind?: ToastKind, durationMs?: number) => void;
@@ -100,6 +104,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   lang: getInitialLang(),
   theme: getInitialTheme(),
   pillar: "pages",
+  readerFocus: false,
   openGroups: { pages: true, prepress: false, convert: false },
   pagesSub: "organize",
   prepressSub: "impose",
@@ -123,6 +128,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   })(),
   mobileRailOpen: false,
   infoModalOpen: false,
+  shellModalOpen: false,
   flipbookTrigger: 0,
   rightStatus: { badge: "就绪", badgeKind: "default", main: "", meta: "" },
   toasts: [],
@@ -163,11 +169,13 @@ export const useUiStore = create<UiState>((set, get) => ({
     set((s) => ({
       pillar,
       openGroups:
-        pillar === "preflight" || pillar === "merge"
+        pillar === "read" || pillar === "preflight" || pillar === "merge"
           ? s.openGroups
           : { ...s.openGroups, [pillar]: true },
       mobileRailOpen: false
     })),
+
+  setReaderFocus: (readerFocus) => set({ readerFocus }),
 
   toggleGroup: (grp) =>
     set((s) => ({
@@ -239,6 +247,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
   setMobileRailOpen: (open) => set({ mobileRailOpen: open }),
   setInfoModalOpen: (open) => set({ infoModalOpen: open }),
+  setShellModalOpen: (open) => set({ shellModalOpen: open }),
   openFlipbook: () => set((s) => ({ flipbookTrigger: s.flipbookTrigger + 1 })),
   setRightStatus: (rightStatus) => set({ rightStatus }),
 

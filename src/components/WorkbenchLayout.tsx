@@ -16,13 +16,14 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
     railWidth,
     rightWidth,
     pillar,
+    readerFocus,
     mobileRailOpen,
     rightStatus,
     setRailWidth,
     setMobileRailOpen,
     lang
   } = useUiStore();
-  const { loadPdfFiles, busy, busyLabel } = useWorkspaceStore();
+  const { loadPdfFiles, pages, busy, busyLabel } = useWorkspaceStore();
   const addMergeFiles = useMergeStore((s) => s.addFiles);
 
   const [draggingFile, setDraggingFile] = useState(false);
@@ -72,7 +73,7 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
     if (pillar === "merge") {
       await addMergeFiles(files);
     } else {
-      await loadPdfFiles(files);
+      await loadPdfFiles(files, { enterReadMode: pillar === "read" });
     }
   };
 
@@ -82,13 +83,15 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
     if (pillar === "merge") {
       await addMergeFiles(files);
     } else {
-      await loadPdfFiles(files);
+      await loadPdfFiles(files, { enterReadMode: pillar === "read" });
     }
   };
 
+  const isReaderImmersive = pillar === "read" && readerFocus && pages.length > 0;
+
   return (
     <div
-      className="workbench"
+      className={`workbench${isReaderImmersive ? " reader-immersive" : ""}`}
       style={
         {
           "--rail-w": `${railWidth}px`,
@@ -102,19 +105,21 @@ export function WorkbenchLayout({ topStrip, children }: WorkbenchLayoutProps) {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <LeftRail />
+      {!isReaderImmersive && <LeftRail />}
 
-      {mobileRailOpen && (
+      {!isReaderImmersive && mobileRailOpen && (
         <div className="mobile-backdrop" onClick={() => setMobileRailOpen(false)} />
       )}
 
-      <div
-        id="leftSplitter"
-        className="col-splitter"
-        title="Drag to resize · Double-click to reset"
-        onDoubleClick={() => setRailWidth(248)}
-        onPointerDown={handleLeftSplitterDown}
-      />
+      {!isReaderImmersive && (
+        <div
+          id="leftSplitter"
+          className="col-splitter"
+          title="Drag to resize · Double-click to reset"
+          onDoubleClick={() => setRailWidth(248)}
+          onPointerDown={handleLeftSplitterDown}
+        />
+      )}
 
       <main className="right-workspace">
         <div className="mobile-top-bar">

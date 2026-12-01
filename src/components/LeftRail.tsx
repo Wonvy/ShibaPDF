@@ -27,7 +27,8 @@ import {
   SquarePen,
   Sun,
   Trash2,
-  Upload
+  Upload,
+  Wrench
 } from "lucide-react";
 import { useUiStore, type Theme } from "@/store/useUiStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
@@ -58,6 +59,7 @@ export function LeftRail() {
     setConvertSub,
     setNavSubLayout,
     setInfoModalOpen,
+    setShellModalOpen,
     pushToast
   } = useUiStore();
 
@@ -224,6 +226,24 @@ export function LeftRail() {
             </button>
           </div>
         </div>
+
+        {/* Pillar 0: Reader Mode */}
+        <button
+          id="navReadBtn"
+          className={`big-tool-btn${pillar === "read" ? " active" : ""}`}
+          type="button"
+          onClick={() => setPillar("read")}
+        >
+          <span className="tool-icon-box">
+            <BookOpen size={16} />
+          </span>
+          <span className="tool-btn-copy">
+            <span className="tool-btn-title-row">
+              <span className="tool-btn-title">{t("pillarRead")}</span>
+            </span>
+            <span className="tool-btn-desc">{t("pillarReadSub")}</span>
+          </span>
+        </button>
 
         {/* Group 1: Pages & Edit */}
         <div className={`rail-group${openGroups.pages ? " open" : ""}`}>
@@ -486,44 +506,50 @@ export function LeftRail() {
         </button>
 
         {inDesktop ? (
-          availUpdate ? (
-            <button
-              className="primary-btn"
-              type="button"
-              disabled={updatePct !== null}
-              onClick={handleInstallUpdate}
-              style={{ width: "100%", justifyContent: "center" }}
-            >
-              <RefreshCw size={14} />
-              <span>
-                {updatePct !== null
-                  ? lang === "zh"
-                    ? `正在更新 ${updatePct}%...`
-                    : `Updating ${updatePct}%...`
-                  : lang === "zh"
-                    ? `更新至 v${availUpdate.version}`
-                    : `Update to v${availUpdate.version}`}
-              </span>
+          <>
+            <button className="rail-soft-btn" type="button" onClick={() => setShellModalOpen(true)}>
+              <Wrench size={14} />
+              <span>{t("shellIntegrationBtn")}</span>
             </button>
-          ) : (
-            <button
-              className="rail-soft-btn"
-              type="button"
-              disabled={checkingUpdate}
-              onClick={handleManualCheckUpdate}
-            >
-              <RefreshCw size={14} />
-              <span>
-                {checkingUpdate
-                  ? lang === "zh"
-                    ? "检查更新中..."
-                    : "Checking..."
-                  : lang === "zh"
-                    ? "检查桌面版更新"
-                    : "Check for Updates"}
-              </span>
-            </button>
-          )
+            {availUpdate ? (
+              <button
+                className="primary-btn"
+                type="button"
+                disabled={updatePct !== null}
+                onClick={handleInstallUpdate}
+                style={{ width: "100%", justifyContent: "center" }}
+              >
+                <RefreshCw size={14} />
+                <span>
+                  {updatePct !== null
+                    ? lang === "zh"
+                      ? `正在更新 ${updatePct}%...`
+                      : `Updating ${updatePct}%...`
+                    : lang === "zh"
+                      ? `更新至 v${availUpdate.version}`
+                      : `Update to v${availUpdate.version}`}
+                </span>
+              </button>
+            ) : (
+              <button
+                className="rail-soft-btn"
+                type="button"
+                disabled={checkingUpdate}
+                onClick={handleManualCheckUpdate}
+              >
+                <RefreshCw size={14} />
+                <span>
+                  {checkingUpdate
+                    ? lang === "zh"
+                      ? "检查更新中..."
+                      : "Checking..."
+                    : lang === "zh"
+                      ? "检查桌面版更新"
+                      : "Check for Updates"}
+                </span>
+              </button>
+            )}
+          </>
         ) : (
           <a
             className="rail-soft-btn"

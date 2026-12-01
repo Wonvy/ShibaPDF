@@ -2,10 +2,12 @@ import React, { useEffect } from "react";
 import { BookOpen, Upload } from "lucide-react";
 import { useUiStore } from "@/store/useUiStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
-import { openFilesWithPicker } from "@/platform/files";
+import { isTauriDesktop, listenOpenPdfFiles, openFilesWithPicker } from "@/platform/files";
 import { WorkbenchLayout } from "@/components/WorkbenchLayout";
 import { ToastContainer } from "@/components/ToastContainer";
 import { PdfInfoModal } from "@/components/PdfInfoModal";
+import { WindowsIntegrationModal } from "@/components/WindowsIntegrationModal";
+import { ReaderView } from "@/features/read/ReaderView";
 import { OrganizeTopStrip, OrganizeView } from "@/features/pages/OrganizeView";
 import { ContentEditView } from "@/features/pages/ContentEditView";
 import { AnnotateBoardView } from "@/features/pages/AnnotateBoardView";
@@ -16,7 +18,7 @@ import { ConvertView } from "@/features/convert/ConvertView";
 import { MergeView } from "@/features/merge/MergeView";
 
 function EmptyDropState() {
-  const { t, lang, setRightStatus } = useUiStore();
+  const { t, lang, pillar, setRightStatus } = useUiStore();
   const loadPdfFiles = useWorkspaceStore((s) => s.loadPdfFiles);
 
   useEffect(() => {
@@ -33,7 +35,7 @@ function EmptyDropState() {
 
   const handleOpen = async () => {
     const files = await openFilesWithPicker(".pdf,application/pdf", true);
-    if (files.length) await loadPdfFiles(files);
+    if (files.length) await loadPdfFiles(files, { enterReadMode: pillar === "read" });
   };
 
   return (
@@ -65,12 +67,51 @@ function EmptyDropState() {
 }
 
 export function App() {
-  const { pillar, pagesSub, setInfoModalOpen, infoModalOpen, openFlipbook } = useUiStore();
-  const { pages, restoreFromStorage, undo, redo } = useWorkspaceStore();
+  const {
+    pillar,
+    pagesSub,
+    setInfoModalOpen,
+    infoModalOpen,
+    shellModalOpen,
+    setShellModalOpen,
+    openFlipbook
+  } = useUiStore();
+  const { pages, docOrder, sourceDocs, restoreFromStorage, openPathsInReaderMode, undo, redo } =
+    useWorkspaceStore();
 
   useEffect(() => {
     void restoreFromStorage();
   }, [restoreFromStorage]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void listenOpenPdfFiles((paths) => {
+      if (!disposed && paths.length) {
+        void openPathsInReaderMode(paths, { replace: false });
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [openPathsInReaderMode]);
+
+  useEffect(() => {
+    const firstDoc = docOrder.length ? sourceDocs.get(docOrder[0]) : null;
+    const title = firstDoc
+      ? `${firstDoc.name}${docOrder.length > 1 ? ` (+${docOrder.length - 1})` : ""} — ShibaPDF`
+      : "ShibaPDF — PDF Studio";
+    document.title = title;
+    if (isTauriDesktop()) {
+      void import("@tauri-apps/api/window")
+        .then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title))
+        .catch(() => {});
+    }
+  }, [docOrder, sourceDocs]);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -98,13 +139,14 @@ export function App() {
           ev.preventDefault();
           setInfoModalOpen(!infoModalOpen);
         }
-      } else if (ev.key === "Escape" && infoModalOpen) {
-        setInfoModalOpen(false);
+      } else if (ev.key === "Escape") {
+        if (shellModalOpen) setShellModalOpen(false);
+        else if (infoModalOpen) setInfoModalOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undo, redo, pages.length, infoModalOpen, setInfoModalOpen, openFlipbook]);
+  }, [undo, redo, pages.length, infoModalOpen, setInfoModalOpen, shellModalOpen, setShellModalOpen, openFlipbook]);
 
   const hasPages = pages.length > 0;
   const isOrganize = pillar === "pages" && pagesSub === "organize";
@@ -112,6 +154,7 @@ export function App() {
   const renderContent = () => {
     if (pillar === "merge") return <MergeView />;
     if (!hasPages) return <EmptyDropState />;
+    if (pillar === "read") return <ReaderView />;
     if (pillar === "pages") {
       if (pagesSub === "text") return <ContentEditView />;
       if (pagesSub === "annotate") return <AnnotateBoardView />;
@@ -128,6 +171,7 @@ export function App() {
         {renderContent()}
       </WorkbenchLayout>
       <PdfInfoModal />
+      <WindowsIntegrationModal />
       <Flipbook3DModal />
       <ToastContainer />
     </>

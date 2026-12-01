@@ -3575,7 +3575,7 @@ dependencies = [
 
 [[package]]
 name = "shibapdf"
-version = "2.2.1"
+version = "2.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3586,6 +3586,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

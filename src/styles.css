@@ -349,6 +349,10 @@ svg.lucide {
   width: 100vw;
 }
 
+.workbench.reader-immersive {
+  grid-template-columns: 1fr;
+}
+
 .left-rail {
   background: var(--bg-rail);
   border-right: none;
@@ -4768,5 +4772,359 @@ svg.lucide {
 
   .merge-filename-input {
     width: 100%;
+  }
+}
+
+/* ========================================================================
+   v2.6 DEDICATED READER MODE & WINDOWS SHELL INTEGRATION MODAL
+   ======================================================================== */
+.reader-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-canvas);
+}
+
+.reader-toolbar {
+  gap: 8px;
+}
+
+.reader-pager-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  background: var(--bg-pill);
+}
+
+.reader-page-input {
+  width: 42px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-1);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.reader-page-input:focus {
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
+.reader-page-total {
+  font-size: 12px;
+  color: var(--text-2);
+  padding-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-seg-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-pill);
+}
+
+.reader-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.reader-drawer {
+  width: 212px;
+  flex: 0 0 212px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-rail);
+  border-right: 1px solid var(--divider-whisper);
+  min-height: 0;
+}
+
+.reader-drawer-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 10px 10px 8px;
+}
+
+.reader-tab-btn {
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.reader-tab-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+.reader-tab-btn.active {
+  background: var(--bg-surface);
+  color: var(--text-active);
+}
+
+.reader-drawer-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 10px 14px;
+}
+
+.reader-thumb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.reader-thumb-btn {
+  border: none;
+  border-radius: 9px;
+  padding: 8px;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.reader-thumb-btn:hover {
+  background: var(--bg-hover);
+}
+
+.reader-thumb-btn.active {
+  background: var(--bg-active);
+}
+
+.reader-thumb-frame {
+  background: #ffffff;
+  border-radius: 3px;
+  overflow: hidden;
+  box-shadow: var(--shadow-paper);
+  line-height: 0;
+}
+
+.reader-thumb-btn.active .reader-thumb-frame {
+  outline: 2px solid var(--text-1);
+  outline-offset: 2px;
+}
+
+.reader-thumb-frame canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.reader-thumb-num {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-thumb-btn.active .reader-thumb-num {
+  color: var(--text-active);
+}
+
+.reader-outline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.reader-outline-btn {
+  width: 100%;
+  border: none;
+  border-radius: 7px;
+  padding: 7px 10px;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.reader-outline-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.reader-outline-btn.active {
+  background: var(--bg-active);
+  font-weight: 600;
+}
+
+.reader-outline-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.reader-outline-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-outline-page {
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.reader-outline-empty {
+  padding: 28px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-3);
+  line-height: 1.6;
+}
+
+.reader-viewport {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 26px 28px 48px;
+}
+
+.reader-pages-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  min-width: max-content;
+  margin: 0 auto;
+}
+
+.reader-spread-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 16px;
+}
+
+.reader-page-card {
+  position: relative;
+  background: #ffffff;
+  border-radius: 3px;
+  box-shadow: var(--shadow-paper);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.reader-page-canvas {
+  display: block;
+}
+
+.reader-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  -webkit-text-size-adjust: none;
+  transform-origin: 0 0;
+  user-select: text;
+  -webkit-user-select: text;
+  z-index: 2;
+}
+
+.reader-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.reader-text-layer ::selection {
+  background: rgba(35, 131, 226, 0.28);
+}
+
+.reader-text-layer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: -1;
+  cursor: default;
+  user-select: none;
+}
+
+.reader-text-layer .endOfContent.active {
+  top: 0;
+}
+
+.shell-modal-body {
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.shell-status-card {
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--bg-rail);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shell-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.shell-status-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.shell-status-desc,
+.shell-muted-note {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+
+.shell-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.spin {
+  animation: shibaSpin 1s linear infinite;
+}
+
+@keyframes shibaSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
   }
 }

@@ -1,6 +1,8 @@
 window.SHIBA_I18N = {
   zh: {
     // Left Collapsible Navigation Groups & Sub-Items
+    pillarRead: "阅读模式",
+    pillarReadSub: "专注浏览 · 适合宽度/整页 · 双页阅读",
     pillarPages: "页面与编辑",
     pillarPagesSub: "页面管理 · 原位改字 · 设计批注",
     pillarMerge: "合并 PDF",
@@ -472,10 +474,32 @@ window.SHIBA_I18N = {
     bleedGuideTrim: "成品线",
     bleedGuideBleed: "出血线",
     bleedSizeExpand: "向外扩大纸张 (标准)",
-    bleedSizeKeep: "保持纸张 · 填充白边"
+    bleedSizeKeep: "保持纸张 · 填充白边",
+
+    // v2.6 Reader Mode & Windows Shell Integration
+    readFitWidth: "适合宽度",
+    readFitPage: "适合整页",
+    readSinglePage: "单页连续",
+    readDualPage: "双页对照",
+    readThumbnails: "页面导航",
+    readOutline: "文档大纲",
+    readNoOutline: "当前文档无书签大纲",
+    readEditThisPage: "编辑此页",
+    readBackToStudio: "返回页面管理",
+    readFocusMode: "沉浸阅读",
+    readExitFocus: "退出沉浸",
+    shellIntegrationBtn: "缩略图与打开方式",
+    shellModalTitle: "Windows 缩略图与打开方式设置",
+    shellThumbTitle: "资源管理器 PDF 缩略图预览",
+    shellOpenWithTitle: "Windows「打开方式」可选列表",
+    shellDefaultAppTitle: "当前系统默认 PDF 打开程序",
+    shellRepairBtn: "一键修复 PDF 缩略图与打开方式",
+    shellOpenDefaultAppsBtn: "打开 Windows 默认应用设置"
   },
 
   en: {
+    pillarRead: "Reader Mode",
+    pillarReadSub: "Focused reading · Fit width/page · Text select",
     pillarPages: "Pages & Edit",
     pillarPagesSub: "Organize, edit text/img & annotate",
     pillarMerge: "Merge PDF",
@@ -932,6 +956,25 @@ window.SHIBA_I18N = {
     bleedGuideTrim: "Trim",
     bleedGuideBleed: "Bleed",
     bleedSizeExpand: "Expand Paper (Standard)",
-    bleedSizeKeep: "Keep Size · Fill Margin"
+    bleedSizeKeep: "Keep Size · Fill Margin",
+
+    readFitWidth: "Fit Width",
+    readFitPage: "Fit Page",
+    readSinglePage: "Single Scroll",
+    readDualPage: "Two-Page",
+    readThumbnails: "Pages",
+    readOutline: "Outline",
+    readNoOutline: "No bookmarks in this PDF",
+    readEditThisPage: "Edit Page",
+    readBackToStudio: "Organize Pages",
+    readFocusMode: "Focus",
+    readExitFocus: "Exit Focus",
+    shellIntegrationBtn: "Thumbnails & Open With",
+    shellModalTitle: "Windows Thumbnails & Open With",
+    shellThumbTitle: "Explorer PDF Thumbnail Preview",
+    shellOpenWithTitle: "Windows \"Open With\" Optional Entry",
+    shellDefaultAppTitle: "Current Default PDF App",
+    shellRepairBtn: "Repair PDF Thumbnails & Open With",
+    shellOpenDefaultAppsBtn: "Open Windows Default Apps"
   }
 };

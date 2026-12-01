@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { PDFLib, pdfjsLib } from "@/core/pdf-runtime";
 import { createLruCache, createUndoAssetStore, releaseCanvas } from "@/core/runtime-utils";
 import { ShibaConvert, ShibaImageEdit, ShibaPrepress } from "@/core/engines";
-import { saveBlobToDisk } from "@/platform/files";
+import { readLocalPdfPaths, saveBlobToDisk, takePendingOpenFiles } from "@/platform/files";
 import {
   clearWorkspaceStorage,
   deleteSourceDocBinary,
@@ -43,6 +43,12 @@ export interface PageSlot {
   imgEdits: any[];
 }
 
+export interface LoadPdfOptions {
+  enterReadMode?: boolean;
+  replace?: boolean;
+  silentToast?: boolean;
+}
+
 interface WorkspaceState {
   sourceDocs: Map<string, SourceDocEntry>;
   docOrder: string[];
@@ -57,7 +63,8 @@ interface WorkspaceState {
   busyLabel: string;
   bootRestored: boolean;
 
-  loadPdfFiles: (files: File[]) => Promise<void>;
+  loadPdfFiles: (files: File[], options?: LoadPdfOptions) => Promise<void>;
+  openPathsInReaderMode: (paths: string[], options?: { replace?: boolean }) => Promise<void>;
   restoreFromStorage: () => Promise<void>;
   removeDoc: (docId: string) => void;
   clearAll: () => void;
@@ -87,6 +94,7 @@ interface WorkspaceState {
 }
 
 const bitmapCache = createLruCache<string, HTMLCanvasElement>(120, releaseCanvas);
+const inFlightPreviewRenders = new Map<string, Promise<HTMLCanvasElement | null>>();
 const undoAssets = createUndoAssetStore();
 let uidSeq = 1;
 let metaSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -191,19 +199,38 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     busyLabel: "",
     bootRestored: false,
 
-    loadPdfFiles: async (files) => {
+    loadPdfFiles: async (files, options) => {
       const pdfs = files.filter((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf");
       if (!pdfs.length) return;
 
+      const replace = Boolean(options?.replace);
+      const silentToast = Boolean(options?.silentToast);
       const ui = useUiStore.getState();
       set({ busy: true, busyLabel: ui.lang === "zh" ? "正在解析 PDF..." : "Loading PDF..." });
 
       try {
-        const nextDocs = new Map(get().sourceDocs);
-        const nextOrder = [...get().docOrder];
-        const nextPages = [...get().pages];
+        let nextDocs: Map<string, SourceDocEntry>;
+        let nextOrder: string[];
+        let nextPages: PageSlot[];
 
-        if (nextPages.length) pushUndoSnapshot();
+        if (replace) {
+          get().sourceDocs.forEach((entry) => destroyPdfJsDoc(entry));
+          bitmapCache.clear();
+          inFlightPreviewRenders.clear();
+          undoAssets.clear();
+          if (ShibaImageEdit?.clearImageCache) ShibaImageEdit.clearImageCache();
+          await clearWorkspaceStorage();
+          nextDocs = new Map();
+          nextOrder = [];
+          nextPages = [];
+        } else {
+          nextDocs = new Map(get().sourceDocs);
+          nextOrder = [...get().docOrder];
+          nextPages = [...get().pages];
+          if (nextPages.length) pushUndoSnapshot();
+        }
+
+        const firstAddedSlotIdx = nextPages.length;
 
         for (const file of pdfs) {
           const rawBytes = new Uint8Array(await file.arrayBuffer());
@@ -231,15 +258,31 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
           sourceDocs: nextDocs,
           docOrder: nextOrder,
           pages: nextPages,
-          previewSlotIdx: Math.min(get().previewSlotIdx, Math.max(0, nextPages.length - 1))
+          annotations: replace ? [] : get().annotations,
+          activeSlotIdx: replace ? 0 : firstAddedSlotIdx < nextPages.length ? firstAddedSlotIdx : get().activeSlotIdx,
+          previewSlotIdx: replace
+            ? 0
+            : Math.min(get().previewSlotIdx, Math.max(0, nextPages.length - 1)),
+          lastClickedOrgIdx: replace ? -1 : get().lastClickedOrgIdx,
+          undoStack: replace ? [] : get().undoStack,
+          redoStack: replace ? [] : get().redoStack,
+          bootRestored: true
         });
         scheduleMetaPersist(get);
-        ui.pushToast(
-          ui.lang === "zh"
-            ? `已加载 ${pdfs.length} 个文档，共 ${nextPages.length} 页`
-            : `Loaded ${pdfs.length} PDF(s), ${nextPages.length} pages total`,
-          "success"
-        );
+
+        if (options?.enterReadMode && nextPages.length) {
+          ui.setPillar("read");
+          ui.setReaderFocus(true);
+        }
+
+        if (!silentToast) {
+          ui.pushToast(
+            ui.lang === "zh"
+              ? `已加载 ${pdfs.length} 个文档，共 ${nextPages.length} 页`
+              : `Loaded ${pdfs.length} PDF(s), ${nextPages.length} pages total`,
+            "success"
+          );
+        }
       } catch (err: any) {
         ui.pushToast(ui.t("errLoadPdf") + (err?.message || String(err)), "error");
       } finally {
@@ -247,9 +290,27 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       }
     },
 
+    openPathsInReaderMode: async (paths, options) => {
+      if (!paths.length) return;
+      const files = await readLocalPdfPaths(paths);
+      if (!files.length) return;
+      await get().loadPdfFiles(files, {
+        replace: options?.replace ?? false,
+        enterReadMode: true,
+        silentToast: true
+      });
+    },
+
     restoreFromStorage: async () => {
       if (get().bootRestored) return;
       try {
+        const pendingPaths = await takePendingOpenFiles();
+        if (pendingPaths.length) {
+          set({ bootRestored: true });
+          await get().openPathsInReaderMode(pendingPaths, { replace: true });
+          return;
+        }
+
         const { meta, docs } = await loadWorkspaceFull();
         if (!meta || !docs.length) {
           set({ bootRestored: true });
@@ -296,6 +357,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         sourceDocs: nextDocs,
         docOrder: nextOrder,
         pages: nextPages,
+        activeSlotIdx: Math.min(s.activeSlotIdx, Math.max(0, nextPages.length - 1)),
         previewSlotIdx: Math.min(s.previewSlotIdx, Math.max(0, nextPages.length - 1))
       });
       if (!nextOrder.length) {
@@ -309,6 +371,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       const s = get();
       s.sourceDocs.forEach((entry) => destroyPdfJsDoc(entry));
       bitmapCache.clear();
+      inFlightPreviewRenders.clear();
       undoAssets.clear();
       if (ShibaImageEdit?.clearImageCache) ShibaImageEdit.clearImageCache();
       void clearWorkspaceStorage();
@@ -457,24 +520,40 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       if (!docEntry) return null;
 
       const baseKey = `${slot.docId}_${slot.origIdx}_${slot.extraRot}`;
-      let baseCv = bitmapCache.get(baseKey);
-      if (!baseCv) {
-        const page = await docEntry.pdfJsDoc.getPage(slot.origIdx + 1);
-        const totalRot = ((docEntry.origPages[slot.origIdx]?.rot || 0) + slot.extraRot) % 360;
-        const vp1 = page.getViewport({ scale: 1, rotation: totalRot });
-        const targetScale = Math.min(1080 / Math.max(vp1.width, 1), 1.8);
-        const vp = page.getViewport({ scale: targetScale, rotation: totalRot });
-
-        baseCv = document.createElement("canvas");
-        baseCv.width = Math.max(1, Math.round(vp.width));
-        baseCv.height = Math.max(1, Math.round(vp.height));
-        const ctx = baseCv.getContext("2d")!;
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, baseCv.width, baseCv.height);
-        await page.render({ canvasContext: ctx, viewport: vp }).promise;
-        bitmapCache.set(baseKey, baseCv);
+      const cached = bitmapCache.get(baseKey);
+      if (cached && cached.width > 0 && cached.height > 0) {
+        return cached;
       }
-      return baseCv;
+
+      const pending = inFlightPreviewRenders.get(baseKey);
+      if (pending) {
+        return await pending;
+      }
+
+      const task = (async () => {
+        try {
+          const page = await docEntry.pdfJsDoc.getPage(slot.origIdx + 1);
+          const totalRot = ((docEntry.origPages[slot.origIdx]?.rot || 0) + slot.extraRot) % 360;
+          const vp1 = page.getViewport({ scale: 1, rotation: totalRot });
+          const targetScale = Math.min(1080 / Math.max(vp1.width, 1), 1.8);
+          const vp = page.getViewport({ scale: targetScale, rotation: totalRot });
+
+          const baseCv = document.createElement("canvas");
+          baseCv.width = Math.max(1, Math.round(vp.width));
+          baseCv.height = Math.max(1, Math.round(vp.height));
+          const ctx = baseCv.getContext("2d")!;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, baseCv.width, baseCv.height);
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          bitmapCache.set(baseKey, baseCv);
+          return baseCv;
+        } finally {
+          inFlightPreviewRenders.delete(baseKey);
+        }
+      })();
+
+      inFlightPreviewRenders.set(baseKey, task);
+      return await task;
     },
 
     buildWorkspacePdfBytes: async (slotsOverride) => {
