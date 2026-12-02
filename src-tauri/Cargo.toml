@@ -1,6 +1,6 @@
 [package]
 name = "shibapdf"
-version = "2.9.2"
+version = "2.9.3"
 description = "ShibaPDF — Minimalist Local PDF Studio"
 authors = ["Wonvy"]
 edition = "2021"

@@ -1,6 +1,6 @@
 [package]
 name = "shibapdf_thumb"
-version = "2.9.2"
+version = "2.9.3"
 edition = "2021"
 description = "ShibaPDF Windows Explorer PDF Thumbnail Provider (IThumbnailProvider via Windows.Data.Pdf)"
 
