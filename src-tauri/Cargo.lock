@@ -4030,7 +4030,7 @@ dependencies = [
 
 [[package]]
 name = "shibapdf"
-version = "2.9.1"
+version = "2.9.2"
 dependencies = [
  "flate2",
  "fontdb",
